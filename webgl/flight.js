@@ -25,7 +25,7 @@ const SHOTS = {
   },
   overview: {
     // Let the processor emerge below the full-width introduction.
-    camX: 24, camY: 41, camZ: 44, tgtX: 0, tgtY: 8, tgtZ: 0,
+    camX: 24, camY: 41, camZ: 44, tgtX: 0, tgtY: 5.3, tgtZ: 0,
     fov: 41, focus: 60, opacity: 1, exposure: 1.82, bloomThreshold: 0.78,
     bloom: 0.66, sat: 1.34,
     pulse: 1.2, pulseRate: 0.35, narrowPull: 1.82,

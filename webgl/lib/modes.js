@@ -51,6 +51,22 @@ export const GIANT = Object.freeze({
   flareRate: 0.05,
 });
 
+// The flight belts are already in world space. Their two orbital normals
+// follow the same X inclination and Z roll as planeAt in formations/flight.
+// The integer part of a moving grain's spin selects its plane, the fraction
+// gives its angular speed. Weather uses rates below 1 and storms start at 100.
+function ringPlane(incline, roll, tag) {
+  const s = Math.sin(incline);
+  return { incline, roll, tag, axis: [-s * Math.sin(roll), s * Math.cos(roll), -Math.cos(incline)] };
+}
+const sunlight = [0.82, 0.42, 0.39];
+export const GIANT_RINGS = Object.freeze({
+  equator: ringPlane(Math.PI / 2 + GIANT.tilt.x, GIANT.tilt.z, 1),
+  outer: ringPlane(Math.PI / 2 + GIANT.tilt.x + 0.03, GIANT.tilt.z - 0.084, 2),
+  sun: sunlight.map(x => x / Math.hypot(...sunlight)),
+  glowRole: 0.875,
+});
+
 /* The zonal wind profile: angular rate about the spin axis as a function of
    sin(latitude), sampled at 17 evenly spaced knots from the south pole (-1) to
    the north pole (+1). The alternation is the point — neighbouring knots are
@@ -546,6 +562,9 @@ export const whirlSpin = (k) => 1000 + k;
 /* The whirlpool's arms (formations/galaxy.js), shared with the shader: arm k's
    angle at radius r is a0 + k pi + pitch ln(r / r0) plus a wiggle. */
 export const GALAXY_ARMS = Object.freeze({ pitch: 2.7, r0: 2.2, a0: 0.4, pattern: 0.04 });
+// A distinct, exactly representable rigidity for diffuse knots in the
+// flight galaxy. They move with the ridges but have a broader footprint.
+export const GALAXY_MIST_ROLE = 0.125;
 
 /* The whirlpool's inflow (fourth cut, 2026-09-30): the white hole's arms run
    inward, laid on the whirlpool's own two arms. Each arm carries a bright

@@ -1,4 +1,4 @@
-import { AVATAR, GALAXY_ARMS, GIANT, MODE, TUNNEL, tunnelSpin } from '../lib/modes.js';
+import { AVATAR, GALAXY_ARMS, GIANT, GIANT_RINGS, MODE, TUNNEL, tunnelSpin } from '../lib/modes.js';
 import { TAU, lerp } from '../lib/random.js';
 import { progressiveGrid, backdrop } from '../lib/sampling.js';
 import { MAIN_PIVOT, PROGRAM_CENTRE } from './code-kit.js';
@@ -302,16 +302,16 @@ function programRing(c, n) {
 
 // The belts and their shadows use the same radial limits. Their separate
 // sampling grids keep the dark divisions open at every draw count.
-export function flightRings(c, n, belts, sun) {
+export function flightRings(c, n, belts) {
   const { rng } = c;
   const R = GIANT.radius;
-  const equator = planeAt(ORIGIN, Math.PI / 2 + GIANT.tilt.x, GIANT.tilt.z);
-  const remote = planeAt(ORIGIN, Math.PI / 2 + GIANT.tilt.x + 0.03, GIANT.tilt.z - 0.084);
-  const [lx, ly, lz] = sun;
+  const [lx, ly, lz] = GIANT_RINGS.sun;
   const counts = allocate(n, [...belts.map(b => b.share), 0.026, 0.043]);
   belts.forEach(({ lo, hi, tint, grain, inclined }, k) => {
-    const plane = inclined ? remote : equator;
-    const count = counts[k], grid = progressiveGrid(c.ahead(count));
+    const { incline, roll, tag } = inclined ? GIANT_RINGS.outer : GIANT_RINGS.equator;
+    const plane = planeAt(ORIGIN, incline, roll);
+    const wake = Math.floor(counts[k] * 0.043);
+    const count = counts[k] - wake, grid = progressiveGrid(c.ahead(count));
     for (let j = 0; j < count; j++) {
       const t = (grid[j] + rng.range(0.06, 0.94)) / count;
       const a = TAU * t;
@@ -326,8 +326,33 @@ export function flightRings(c, n, belts, sun) {
       const eclipse = facing < 0 ? Math.max(0.44, Math.min(1, (r * r - facing * facing - 0.75) * 2.6)) : 1;
       const light = eclipse * (0.66 + 0.34 * Math.abs(sin(a)));
       const ripples = 0.94 + 0.10 * sin(173 * r) + 0.08 * sin(59 * r + 0.7 * cos(3 * a));
-      const size = grain * light * ripples * Math.sqrt(taper) * rng.range(0.8, 1.12);
-      c.write(x, y, z, size, rng.chance(0.14) ? (k === 0 ? GOLD : ICE) : tint, t, 0, 0.998);
+      // Move a scattering of brighter grains through the slower field.
+      // Their eclipse and foreshortening are evaluated after rotation.
+      const drift = rng.unit();
+      const moving = drift < 0.14;
+      const spin = moving ? tag + 0.49 / (r * Math.sqrt(r)) : 0;
+      const size = grain * (moving ? (drift < 0.006 ? 2.25 : 1.16) : light)
+        * ripples * Math.sqrt(taper) * rng.range(0.8, 1.12);
+      c.write(x, y, z, size, rng.chance(0.14) ? (k === 0 ? GOLD : ICE) : tint, t, spin, 0.998);
+    }
+
+    // Narrow streams of ice. Each travels at the rate of its leading
+    // grain, keeping a tapered wake even after many complete orbits.
+    const paths = allocate(wake, [0.62, 0.38]);
+    for (let b = 0; b < paths.length; b++) {
+      const samples = progressiveGrid(c.ahead(paths[b]));
+      const mid = lo + (hi - lo) * (b ? 0.74 : 0.38);
+      const spin = tag + 0.49 / (mid * Math.sqrt(mid));
+      const head = 0.91 + k * 2.31 + b * (2.68 + 0.24 * k);
+      for (let i = 0; i < samples.length; i++) {
+        const u = (samples[i] + rng.unit()) / samples.length;
+        const a = head + u * u * (b ? 0.17 : 0.31);
+        const width = 0.004 + 0.021 * u;
+        const p = plane(R * (mid + width * rng.bell()), a, R * width * rng.bell());
+        const halo = samples[i] % 3 === 1;
+        const size = (halo ? 1.17 : u < 0.055 ? 1.98 : 0.83) * (1 - u * u) * rng.range(0.6, 1.08);
+        c.write(...p, size, halo ? 0.57 : ICE, head / TAU, spin, halo ? GIANT_RINGS.glowRole : 1);
+      }
     }
   });
 

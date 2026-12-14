@@ -1,5 +1,5 @@
-import { GIANT, GIANT_STORMS, GIANT_FLARES, zonalRate, NUCLEUS_SHELLS, REACT_PLANES, REACT_BODY_SPIN, ACCRETION, ACCRETION_STREAMS, OUTFLOW,
-  TUNNEL, STACK_FRAMES, STACK_TIME, STACK_GEOM, stackCentre, stackYaw, GALAXY_CARRIED, GALAXY_SUPERNOVAE, BIPOLAR_PLUME, JET_BEND } from '../lib/modes.js';
+import { GIANT, GIANT_RINGS, GIANT_STORMS, GIANT_FLARES, zonalRate, NUCLEUS_SHELLS, REACT_PLANES, REACT_BODY_SPIN, ACCRETION, ACCRETION_STREAMS, OUTFLOW,
+  TUNNEL, STACK_FRAMES, STACK_TIME, STACK_GEOM, stackCentre, stackYaw, GALAXY_CARRIED, GALAXY_ARMS, GALAXY_MIST_ROLE, GALAXY_SUPERNOVAE, BIPOLAR_PLUME, JET_BEND } from '../lib/modes.js';
 import { LENS_TABLE } from '../lib/lens-table.js';
 import { EFFECTS_GLSL } from './effects.js';
 
@@ -782,8 +782,13 @@ float frozenRedden(vec3 p, float clock) {
   return clamp((0.12 - x) / 0.12, 0.0, 2.0);
 }
 
+#ifdef FLIGHT_HORIZONS
+const float CORK_TAN = 0.175;
+const float CORK_K = 0.285;
+#else
 const float CORK_TAN = 0.09;
 const float CORK_K = 0.33;
+#endif
 const float CORK_W = 0.45;
 const float KNOT_V = 2.2;
 vec3 corkscrew(vec3 q, float clock) {
@@ -887,18 +892,37 @@ vec3 curvedTransport(vec3 origin, float distance, float id, float amplitude, flo
   return direction * distance + amplitude * (side * turnA + lift * turnB * 0.72);
 }
 
+#ifdef FLIGHT_HORIZONS
+const float glowRole = ${glslFloat(GIANT_RINGS.glowRole)};
+bool ringGrain(float spin) {
+  return spin >= ${glslFloat(GIANT_RINGS.equator.tag)} && spin < ${glslFloat(GIANT_RINGS.outer.tag + 1)};
+}
+
+// The static belts and their shadows are baked in world coordinates.
+// Rotate the moving grains in those same planes, without a second tilt.
+vec3 orbitGrain(vec3 p, float spin, float clock) {
+  vec3 axis = spin < ${glslFloat(GIANT_RINGS.outer.tag)}
+    ? ${v3(GIANT_RINGS.equator.axis)} : ${v3(GIANT_RINGS.outer.axis)};
+  float a = fract(spin) * clock;
+  float c = cos(a);
+  return p * c + cross(axis, p) * sin(a) + axis * dot(axis, p) * (1.0 - c);
+}
+
+// Both discs carry their orbital planes in the point positions. Preserve
+// their thickness through the entire turn, including at the line of nodes.
+vec3 orbitDisc(vec3 p, float angle) {
+  float s = sin(angle), c = cos(angle);
+  return vec3(mat2(c, s, -s, c) * p.xy, p.z);
+}
+#endif
+
 vec3 plumeMotion(vec3 p, float spin, float clock) {
   float radial = length(p.xy);
   float axial = abs(p.z);
   float plume = smoothstep(3.5, 8.0, axial);
   float front = sin(clock * 1.15 - radial * 0.31 - axial * 0.24 + spin * 19.0);
   p.xy *= 1.0 + front * mix(0.07, 0.025, plume);
-  #ifdef FLIGHT_HORIZONS
-  // Keep the thin disc continuous across its midplane.
-  float side = 2.0 * smoothstep(-0.4, 0.4, p.z) - 1.0;
-  #else
   float side = sign(p.z);
-  #endif
   p.z += side * front * mix(0.12, 1.05, plume);
   float angle = spin * clock * 2.2 + front * 0.018;
   float s = sin(angle);
@@ -995,6 +1019,9 @@ vec3 shape(vec3 p, float spin, int mode, mat3 tilt, float clock, vec3 pivot) {
       // Bent after the twist, so the bend holds still (jetShape).
       return jetShape(corkscrew(plumeMotion(p, spin, clock), clock), tilt);
     }
+    #ifdef FLIGHT_HORIZONS
+    return tilt * orbitDisc(p, spin * clock);
+    #else
     ${WARP_CONSTS}
     float w = abs(spin) * clock;
     float sw = sin(w);
@@ -1004,6 +1031,7 @@ vec3 shape(vec3 p, float spin, int mode, mat3 tilt, float clock, vec3 pivot) {
     float node = WARP_NODE0 + WARP_NODE1 * log(r);
     float lift = (xy.y * cos(node) - xy.x * sin(node)) / r;
     return tilt * vec3(xy, p.z * lift);
+    #endif
   }
   if (mode == 7) {
     if (abs(spin) < 1e-4) return p;
@@ -1024,12 +1052,20 @@ vec3 shape(vec3 p, float spin, int mode, mat3 tilt, float clock, vec3 pivot) {
       return tilt * (q + pivot);
     }
     float wj = whiteJet(q, spin, mode);
+    #ifdef FLIGHT_HORIZONS
+    // Reserve the radial pressure wave for the jets. The disc follows
+    // its paired black-hole strand even while the aperture opens.
+    if (wj < 0.5) return tilt * (orbitDisc(q, spin * clock * 2.2) + pivot);
+    #endif
     q = plumeMotion(q, spin, clock);
     if (wj > 0.5) q = corkscrew(q, clock);
     return tilt * (q + pivot);
   }
   if (mode == 8) {
     if (abs(spin) < 1e-4) return p;
+    #ifdef FLIGHT_HORIZONS
+    if (ringGrain(spin)) return orbitGrain(p, spin, clock);
+    #endif
     if (spin < -0.5) {
       float k = -spin - 2.0;
       float W = 0.0;
@@ -1227,6 +1263,23 @@ float giantLimb(vec3 P, vec3 C) {
   float mu = clamp(dot(normalize(P - C), -normalize(P)), 0.0, 1.0);
   float toneFloor = 0.45 / pow(uDensity, 1.47);
   return GIANT_GLOW * mu * mix(0.6, 1.0, sqrt(mu)) * mix(toneFloor, 1.0, mu);
+}
+
+float planetLight(vec3 p, vec3 centre, vec4 attr, float role, float clock) {
+  #ifdef FLIGHT_HORIZONS
+  float glow = role == glowRole ? 1.0 + 0.26 * sin(3.1 * clock + 15.0 * attr.z) : 1.0;
+  if (ringGrain(attr.w)) {
+    // Let the ice cross the fixed night side and dim at grazing angles.
+    vec3 q = p / GIANT_R;
+    float sun = dot(q, ${v3(GIANT_RINGS.sun)});
+    float shadow = sun < 0.0 ? smoothstep(0.7, 1.16, dot(q, q) - sun * sun) : 1.0;
+    float tangent = 0.66 + 0.34 * abs(normalize(q).z);
+    return glow * mix(0.14, 1.0, shadow) * tangent * tangent;
+  }
+  if (attr.w == 0.0) return glow;
+  #endif
+  return abs(attr.w) > 1e-4 && attr.w > -0.5
+    ? giantLimb((modelViewMatrix * vec4(p, 1.0)).xyz, centre) : 1.0;
 }
 
 float giantSky(vec3 P, vec3 C) {
@@ -1564,6 +1617,13 @@ void main() {
   float pxD = min(px, mix(2.6, 4.2, role) * sqrt(uSizeScale) * uDensity);
   float sig0 = max(SIG_MIN * uDensity, pxD / 7.2);
   float sig = max(sig0, min(8.0, sqrt(energy / (6.2832 * A_MAX))));
+  #ifdef FLIGHT_HORIZONS
+  float halo = mix(uModeA == 8 && aRoleA == glowRole ? 1.0 : 0.0,
+                   uModeB == 8 && aRoleB == glowRole ? 1.0 : 0.0, e);
+  // Soften just the luminous ice and storm edges. Their neighbours keep
+  // the regular pin-sharp footprint, including during a transition.
+  if (halo > 0.0) sig = mix(sig, max(sig, min(10.0, 3.2 * px)), halo);
+  #endif
 
   vec3 d = vec3(0.0);
   if (uShutter > 0.0 && uImage < 0.5) {
@@ -1598,6 +1658,29 @@ void main() {
     L *= 1.0 - lensK * smoothstep(0.15, 0.9, lensShift);
   }
   float sigL = sqrt(sig * sig + L * L / 12.0);
+  #ifdef FLIGHT_HORIZONS
+  // Stretch the dust along the local spiral tangent. Use the same
+  // energy-normalised footprint as motion blur and yield to actual
+  // particle travel during a morph.
+  const float mistRole = ${glslFloat(GALAXY_MIST_ROLE)};
+  bool mistA = uModeA == 1 && aRoleA == mistRole;
+  bool mistB = uModeB == 1 && aRoleB == mistRole;
+  float mist = mix(mistA ? 1.0 : 0.0, mistB ? 1.0 : 0.0, e);
+  if (mist > 0.0) {
+    mat3 disc = mistA ? uTiltA : uTiltB;
+    vec3 local = (mistA ? pa : pb) * disc - (mistA ? uPivotA : uPivotB);
+    vec2 t = local.xz + ${glslFloat(GALAXY_ARMS.pitch)} * vec2(-local.z, local.x);
+    vec3 tangent = mat3(modelViewMatrix) * (disc * vec3(t.x, 0.0, t.y));
+    vec2 axis = (tangent.xy * dist + tangent.z * mv.xy) * vec2(1.0, -1.0);
+    axis *= inversesqrt(max(dot(axis, axis), 1e-8));
+    if (dot(axis, dir) < 0.0) axis = -axis;
+    float align = mist * (1.0 - smoothstep(0.6, 4.0, L));
+    dir = normalize(mix(dir, axis, align));
+    float extent = min(6.5, px * (3.15 + 0.65 * aSeed));
+    sig = mix(sig, max(sig, 0.38 * extent), mist);
+    sigL = mix(max(sig, sigL), max(sigL, extent), align);
+  }
+  #endif
   float stretch = sigL / sig;
   gl_PointSize = 6.0 * sigL + 1.0;
   vSide = gl_PointSize;
@@ -1730,10 +1813,8 @@ void main() {
   if (presence8 > 0.0) {
     vec3 giantC = (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     vAlpha *= 1.0 - presence8 * behindSphere(mv.xyz, giantC, 0.94 * GIANT_R, 0.02 * GIANT_R);
-    float limbA = (uModeA == 8 && abs(aAttrA.w) > 1e-4 && aAttrA.w > -0.5)
-      ? giantLimb((modelViewMatrix * vec4(pa, 1.0)).xyz, giantC) : 1.0;
-    float limbB = (uModeB == 8 && abs(aAttrB.w) > 1e-4 && aAttrB.w > -0.5)
-      ? giantLimb((modelViewMatrix * vec4(pb, 1.0)).xyz, giantC) : 1.0;
+    float limbA = uModeA == 8 ? planetLight(pa, giantC, aAttrA, aRoleA, uClockA) : 1.0;
+    float limbB = uModeB == 8 ? planetLight(pb, giantC, aAttrB, aRoleB, uClockB) : 1.0;
     vLum *= mix(limbA, limbB, e);
     float skyA = (uModeA == 8 && aAttrA.w < -0.5) ? giantSky(mv.xyz, giantC) : 1.0;
     float skyB = (uModeB == 8 && aAttrB.w < -0.5) ? giantSky(mv.xyz, giantC) : 1.0;

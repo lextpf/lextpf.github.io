@@ -1,5 +1,5 @@
 
-import { MODE, GALAXY_CARRIED, galaxyCarrySpin, GALAXY_SUPERNOVAE, supernovaSpin, GALAXY_ARMS, galaxyWhirlSpin } from '../lib/modes.js';
+import { MODE, GALAXY_CARRIED, galaxyCarrySpin, GALAXY_SUPERNOVAE, supernovaSpin, GALAXY_ARMS, GALAXY_MIST_ROLE, galaxyWhirlSpin } from '../lib/modes.js';
 import { TAU } from '../lib/random.js';
 import { CHAPTERS, REDUCED_CHAPTERS } from '../chapters.js';
 import { progressiveGrid, jittered, hash01, backdrop, slotRanks } from '../lib/sampling.js';
@@ -1092,21 +1092,35 @@ function inflow(c, n, write) {
   });
 }
 
-// A pair of continuous arms for the closer flight camera. Sample evenly
-// in radius (and hence arc length on a logarithmic spiral) so that most
-// of the stars resolve the outer turns, away from the little gold core.
+// Each offshoot starts tangent to one of the bright spirals. Its extra
+// turn is eased over logarithmic radius so the fork opens gradually and
+// the outer tail winds in the same direction as the parent.
+// Parent, inner and outer radii, extra turn in radians, relative weight.
+const FLIGHT_ARMS = [
+  [0, 0.82, 22.8, 0, 29], [1, 0.82, COMP_R, 0, 34],
+  [0, 6.6, 25.8, -1.35, 13], [1, 3.4, 17.6, 1.02, 11],
+  [0, 3.1, 11.4, 0.6, 3], [1, 6.5, 16.8, -0.78, 4],
+  [0, 12.2, 24.7, 0.81, 3.5], [1, 14.4, 27.1, -0.67, 2.5],
+];
+
 function flightArms(c, n, put) {
   const { rng } = c;
   const companionTurn = 0.3 + WIG(COMP_R, 1);
-  apportion(n, [0.47, 0.53]).forEach((count, k) => {
+  const counts = apportion(n, FLIGHT_ARMS.map(arm => arm[4]));
+  FLIGHT_ARMS.forEach(([k, start, end, turn], index) => {
+    const count = counts[index];
     const grid = progressiveGrid(c.ahead(count));
-    const end = k ? COMP_R : 22.8;
+    const span = Math.log(end / start);
+    const spur = index >= 4;
     for (let j = 0; j < count; j++) {
       const u = (grid[j] + rng.range(0.04, 0.96)) / count;
-      const r = 0.82 + u * (end - 0.82);
+      const r = start + u * (end - start);
       const phase = 0.83 * r + 2.4 * k;
-      const ripple = 0.026 * Math.sin(phase) + 0.012 * Math.sin(1.66 * r - k);
-      const bend = k ? clamp01((r - 16.5) / (COMP_R - 16.5)) : 0;
+      const t = Math.log(r / start) / span;
+      const fork = t * t * (3 - 2 * t);
+      const ripple = 0.047 * Math.sin(phase + 0.45 * Math.sin(1.16 * r)) +
+        0.014 * Math.sin(1.66 * r - k) + turn * fork * (1 + 0.042 * Math.sin(phase + index));
+      const bend = k && !turn ? clamp01((r - 16.5) / (COMP_R - 16.5)) : 0;
       const bridge = bend * bend * (3 - 2 * bend);
       const ridge = A0 + k * Math.PI + PITCH * Math.log(r / R0) +
         ripple * (1 - bridge) + companionTurn * bridge;
@@ -1115,20 +1129,32 @@ function flightArms(c, n, put) {
       // lane. Looser blue feathers trail only along the opposite edge.
       const lane = rng.unit();
       const thread = lane < 0.15;
-      const feather = lane > 0.75;
-      const width = (0.16 + 0.036 * r) * (1 + 0.12 * Math.sin(phase * 1.33));
-      const offset = thread ? 1.55 + 0.17 * Math.cos(phase) + 0.48 * rng.bell()
-        : feather ? -1.35 + 0.54 * Math.sin(1.49 * phase) + 1.34 * rng.bell() : 0.94 * rng.bell();
+      const feather = lane > 0.72;
+      const mist = lane > 0.91;
+      const width = (0.16 + 0.036 * r) * (1 + 0.22 * Math.sin(phase * 1.33 + index))
+        * (spur ? 0.52 : turn ? 0.76 : 1);
+      // Fold the dust into three overlapping wisps along the outer bank.
+      // A shared bend carries the whole bank, finer curls part the fibres.
+      const fold = lane > 0.982 ? 2 : lane > 0.954 ? 1 : 0;
+      const offset = thread ? 1.62 + 0.34 * Math.cos(phase) + 0.48 * rng.bell()
+        : mist ? -1.08 - 0.93 * fold + 0.51 * Math.sin(phase) +
+          0.46 * Math.sin(1.7 * phase + 1.85 * fold) + (0.78 + 0.26 * fold) * rng.bell()
+        : feather ? -1.35 + 0.72 * Math.sin(1.49 * phase) + 1.34 * rng.bell() : 0.94 * rng.bell();
       const angle = ridge + width * offset / (r * SIN_PSI);
       const x = r * Math.cos(angle), z = r * Math.sin(angle);
-      const y = warpAt(x, z) * (1 - bridge) + COMP[1] * bridge + width * 0.39 * rng.bell();
-      const fade = clamp01((1 - u) * (k ? 4.8 : 3.9)) * (0.48 + 0.52 * clamp01(r / 5));
-      const wave = 0.89 + 0.17 * Math.sin(1.63 * phase) + 0.09 * Math.cos(3.9 * phase + k);
+      const y = warpAt(x, z) * (1 - bridge) + COMP[1] * bridge + width * (mist ? 0.58 : 0.39) * rng.bell();
+      const fade = clamp01((1 - u) * (k ? 4.8 : 3.9)) * (turn ? clamp01(u * 7) : 0.48 + 0.52 * clamp01(r / 5));
+      const cloud = vnoise(x * 0.62, z * 0.62, 47);
+      const wave = 0.66 + 0.58 * cloud + 0.2 * Math.sin(1.63 * phase + index) + 0.12 * Math.cos(3.9 * phase + k);
       const star = rng.chance(0.021);
-      const size = (star ? rng.range(0.42, 0.62) : rng.range(0.15, 0.34))
-        * (thread ? 0.74 : feather ? 0.65 : 1) * wave * Math.sqrt(fade);
-      const tint = r < 2.6 ? 2.66 : star ? 0.14 : thread ? 0.35 : feather ? 0.94 : 0.68;
-      put(x, y, z, size, tint, u, PATTERN, 0.95);
+      // Give a small subset of the drifting outer dust a wider, softer
+      // footprint. Leave the stars, fine lanes and central knot in focus.
+      const vapour = lane > 0.944 && !star && r > 3.2;
+      const grain = vapour ? rng.range(0.31, 0.43) * (1 - 0.11 * fold) :
+        (star ? rng.range(0.42, 0.62) : rng.range(0.15, 0.34)) * (thread ? 0.76 : mist ? 0.68 : feather ? 0.73 : 1);
+      const size = grain * wave * Math.sqrt(fade) * (spur ? 0.79 : turn ? 0.92 : 1.1);
+      const tint = vapour ? 0.48 + 0.07 * fold : r < 2.6 ? 2.66 : star ? 0.14 : thread ? 0.35 : feather ? 0.94 : 0.68;
+      put(x, y, z, size, tint, u, PATTERN, vapour ? GALAXY_MIST_ROLE : 0.95);
     }
   });
 }
@@ -1136,8 +1162,8 @@ function flightArms(c, n, put) {
 function flightGalaxy(c, put, putBody, write) {
   // The shared stardust pass overwrites 66.3–69.1% of the slots. Keep
   // that range in the loose field, clear of the arms and project names.
-  const [core, centre, spiral, stars, satellite, clouds, labels, bursts, flow, disc, sky] =
-    c.split([0.012, 0.024, 0.615, 0.086, 0.024, 0.026, 0.053, 0.006, 0.041, 0.065, 0.048]);
+  const [core, centre, spiral, stars, satellite, clouds, labels, bursts, flow, disc, dust, sky] =
+    c.split([0.012, 0.024, 0.615, 0.086, 0.024, 0.026, 0.053, 0.006, 0.041, 0.047, 0.036, 0.03]);
   const dim = (place, scale) => (x, y, z, size, tint, pulse, spin, rigidity) =>
     place(x, y, z, size * scale, tint, pulse, spin, rigidity);
   nucleus(c, core, (x, y, z, size, tint, pulse, spin, rigidity) =>
@@ -1146,11 +1172,12 @@ function flightGalaxy(c, put, putBody, write) {
   flightArms(c, spiral, putBody);
   field(c, stars, dim(put, 0.58));
   companion(c, satellite, dim(putBody, 0.36));
-  nebulae(c, clouds, dim(put, 0.45));
+  nebulae(c, clouds, dim(put, 0.58));
   named(c, labels, putBody, c.count / 100000);
   supernovae(c, bursts, dim(putBody, 0.37));
   inflow(c, flow, dim(write, 0.66));
-  glow(c, disc, dim(put, 0.62));
+  glow(c, disc, dim(put, 0.84));
+  outerDust(c, dust, put);
   skyField(c, sky);
 }
 

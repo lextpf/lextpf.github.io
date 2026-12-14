@@ -1,6 +1,6 @@
 
 import {
-  MODE, TOUCH, GIANT, GIANT_STORMS, GIANT_FLARES, zonalRate, stormSpin, flareSpin,
+  MODE, TOUCH, GIANT, GIANT_RINGS, GIANT_STORMS, GIANT_FLARES, zonalRate, stormSpin, flareSpin,
 } from '../lib/modes.js';
 import { TAU, clamp01, bezier2 } from '../lib/random.js';
 import { slotRanks, progressiveGrid, hash01, r2, backdrop } from '../lib/sampling.js';
@@ -472,7 +472,7 @@ const FLIGHT_RINGS = [
   { lo: 1.65, hi: 1.82, share: 0.211, grain: 0.58, tint: 0.54, inclined: true },
 ];
 const FLIGHT_EYE = [-4, -7, 82];
-const SUN = norm([0.82, 0.42, 0.39]);
+const SUN = GIANT_RINGS.sun;
 
 // Two pressure systems in the atmosphere's local frame. The warm southern
 // storm is elongated along the wind. Its cool companion is higher and
@@ -531,11 +531,15 @@ function cycloneClouds(c, count) {
       const y = w * centre[1] + u * east[1] + v * north[1];
       const z = w * centre[2] + u * east[2] + v * north[2];
       const r = R * (1.004 + rng.bell() * 0.005);
-      const size = rng.range(0.28, 0.56) * (1 - smooth(0.58, 1, t));
+      // Shape light around the eye, with a brighter leading edge.
+      const halo = grid[j] % 5 === 0 && t > 0.13 && t < 0.62;
+      const size = halo ? (0.76 + 0.38 * Math.cos(a - 0.6)) * (1 - t)
+        : rng.range(0.28, 0.56) * (1 - smooth(0.58, 1, t));
       const tint = !i && radius < 0.68 ? rng.range(2.59, 2.94) : rng.range(0.08, 0.48);
       const northing = ca * y - sa * z;
       c.write(r * (cb * x - sb * northing), r * (sb * x + cb * northing),
-        r * (sa * y + ca * z), size, tint, t, 0, 0.98);
+        r * (sa * y + ca * z), size, tint, halo ? 0.31 + i * 0.4 : t, 0,
+        halo ? GIANT_RINGS.glowRole : 0.98);
     }
   });
 }
@@ -555,15 +559,20 @@ function upperAtmosphere(c, n) {
     const a = 0.52 + (t - 0.5) * 3.9;
     const light = Math.sin(Math.PI * t) ** 2 * (0.77 + 0.15 * Math.cos(9 * a) + 0.08 * Math.sin(23 * a));
     const scatter = rng.unit() ** 3;
+    // Restrict the atmospheric light to a few patches on the sunlit rim.
+    const glint = 1 - smooth(0, 1, Math.min(Math.abs(a - 0.30) / 0.23,
+      Math.abs(a - 1.08) / 0.18, Math.abs(a + 0.54) / 0.16));
+    const halo = glint > 0 && grid[j] % 3 === 0;
     const depth = tangent + rng.bell() * 0.23;
-    const r = R * (1.002 + 0.16 * scatter);
+    const r = R * (1.002 + (halo ? 0.04 : 0.16) * scatter);
     const h = r * depth;
     const d = r * Math.sqrt(1 - depth * depth);
     const u = d * Math.cos(a), v = d * Math.sin(a);
-    const size = rng.range(0.35, 0.93) * Math.sqrt(light * (1 - 0.84 * scatter));
+    const size = halo ? 1.27 * Math.sqrt(glint * (1 - scatter))
+      : rng.range(0.35, 0.93) * Math.sqrt((light + 1.65 * glint ** 5) * (1 - 0.84 * scatter));
     c.write(u * right[0] + v * up[0] + h * view[0],
       u * right[1] + v * up[1] + h * view[1], u * right[2] + v * up[2] + h * view[2],
-      size, 0.49 + scatter * 0.5, t, 0, 0.88);
+      size, 0.49 + scatter * 0.5, t, 0, halo ? GIANT_RINGS.glowRole : 0.88);
   }
 }
 
@@ -621,12 +630,28 @@ function flightPlanet(c, fbm) {
       + u * u * (eyeX * eyeX + eyeY * eyeY + eyeZ * eyeZ));
     const dust = smooth(1.07, 1.17, distance) * (1 - smooth(1.48, 1.62, distance));
     const light = (0.034 + daylight * (1 - 0.58 * shadow)) * limb * (1 - 0.87 * dust);
-    const size = (0.55 + 0.075 * hash01(k * 3 + 2)) * Math.sqrt(cloud * light);
+    let size = (0.55 + 0.075 * hash01(k * 3 + 2)) * Math.sqrt(cloud * light);
+    // Let two wind-swept filaments carry a little blue light across the
+    // terminator. Keep the underlying cloud texture visible through them.
+    if (x < 0 && x > -0.82 && d[1] > -0.47 && d[1] < -0.18) {
+      const gust = 0.016 * Math.sin(28 * x + 3 * f.fil) + 0.009 * Math.sin(58 * x);
+      const bank = d[1] + 0.29 - 0.11 * x + gust;
+      const distance = Math.min(Math.abs(bank) / 0.044, Math.abs(bank - 0.056 + gust) / 0.024);
+      if (distance < 1) {
+        const edge = smooth(-0.82, -0.57, x) * (1 - smooth(-0.35, 0, x));
+        const glow = (0.72 + 0.28 * Math.sin(26 * x + 0.9)) * edge * (1 - distance);
+        const halo = k % 5 === 0 && glow > 0.1;
+        size += (halo ? 0.84 : 0.6) * glow * Math.sqrt(cloud);
+        c.write(x * R, y * R, z * R, size, 0.74, 0.55 + x * 0.84,
+          0, halo ? GIANT_RINGS.glowRole : 0.99);
+        continue;
+      }
+    }
     const tint = hash01(k + 0x601) < f.copper ? 2.81 : 0.83 - 0.42 * f.zone - 0.08 * daylight;
     c.write(x * R, y * R, z * R, size, tint,
       0.5 + 0.45 * d[1], 0, 0.99);
   }
-  flightRings(c, belts, FLIGHT_RINGS, SUN);
+  flightRings(c, belts, FLIGHT_RINGS);
   upperAtmosphere(c, veil);
   cycloneClouds(c, storms);
   bakeDeck(c, { ...LAYERS[2], lum: 0.38 }, weather, fbm);
