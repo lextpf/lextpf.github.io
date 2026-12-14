@@ -200,6 +200,7 @@ export class ParticleSystem {
     this.lensTexture = makeLensTexture();
     this.uniforms.uLensTable.value = this.lensTexture;
     const look = {
+      defines: registry.flight ? { FLIGHT_HORIZONS: 1 } : {},
       vertexShader: particleVertex,
       fragmentShader: particleFragment,
       transparent: true,
@@ -239,7 +240,11 @@ export class ParticleSystem {
     // The lens's shape (lib/modes.js HOLE_LENS), copied so the debug panel or
     // a harness can try other values live.
     this.lens = { ...HOLE_LENS };
+    if (registry.flight) Object.assign(this.lens, {
+      edge: 0.072, pack: 0.48, drag: 0.20, mirror: 1.1, rimFloor: 0.46, sky: 0,
+    });
     this.jetBend = { ...JET_BEND };
+    if (registry.flight) Object.assign(this.jetBend, { lift: 1.65, lower: 1.23, early: 0.34 });
     // The seventh cut's switches (lib/modes.js HOLE_FX).
     this.fx = { ...HOLE_FX };
     // The portrait's erosion (lib/modes.js ERODE), copied for the same reason.
@@ -276,8 +281,12 @@ export class ParticleSystem {
     const sy = new Float32Array(sx.length);
     let n = 0;
     let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+    const instrument = this.registry.flight && A.id === 'avatar';
     for (let i = 0; i < this.count; i += step) {
       const k = i * 3;
+      // The engraved bezel departs with the portrait, but its outer rim is
+      // not the face's silhouette. Its rock amplitudes are negative.
+      if (instrument && sa[i * 4 + 3] < 0) continue;
       if (pa[k] === pb[k] && pa[k + 1] === pb[k + 1] && pa[k + 2] === pb[k + 2]) continue;
       if (sa[i * 4] > 0) {
         sx[n] = pa[k];
@@ -425,7 +434,7 @@ export class ParticleSystem {
 
   // Make idA and idB the bound pair, loading whatever is not already cached.
   // Called every frame, so the already-correct case has to be free.
-  setPair(idA, idB) {
+  setPair(idA, idB, morph = 0) {
     const boundA = this.slots[this.aIndex];
     const boundB = this.slots[this.bIndex];
     if (boundA.id === idA && boundB.id === idB) {
@@ -447,13 +456,13 @@ export class ParticleSystem {
        exactly when the user is scrolling fast enough to have outrun the
        prefetch. Load A, defer B to the top of the next frame.
 
-       Deferring is safe because A is the formation currently on screen; B is
-       where the particles are heading and is not visible until morph leaves 0. */
+       A jump directly into a transition already shows both formations.
+       In that case bind both now to avoid one frame of stale geometry. */
     const needsA = this.slots[ai].id !== idA;
     const needsB = bi !== ai && this.slots[bi].id !== idB;
     this._load(ai, idA);
     if (needsB) {
-      if (needsA) this.pendingB = { index: bi, id: idB };
+      if (needsA && morph === 0) this.pendingB = { index: bi, id: idB };
       else this._load(bi, idB);
     } else {
       this.pendingB = null;
@@ -522,7 +531,7 @@ export class ParticleSystem {
       this._load(index, id);
       this._bind();
     }
-    this.setPair(state.sceneA, state.sceneB);
+    this.setPair(state.sceneA, state.sceneB, this.registry.flight ? state.morph : 0);
     this._stream();
 
     /* Each slot keeps its own animation clock rather than sharing elapsed time.
@@ -533,6 +542,9 @@ export class ParticleSystem {
        aimed. Per-slot clocks start at 0 on load and only advance while bound:
        the prefetched spare slot stays at 0 until it joins the pair. */
     const rate = state.clockRate;
+    // Both flight discs occupy the same indexed paths. Keep one phase for
+    // them even if a quick reversal has evicted one of the buffer slots.
+    const discClock = this.clock + dt * rate;
     for (let i = 0; i < this.slots.length; i++) {
       const slot = this.slots[i];
       if (slot.id === null || (i !== this.aIndex && i !== this.bIndex)) continue;
@@ -562,6 +574,9 @@ export class ParticleSystem {
         slot.rate = rate + clamp(state.velocity * 0.004, -6, 6) * state.spinFromScroll;
       }
       slot.clock += dt * slot.rate;
+      if (this.registry.flight && (slot.mode === MODE.ACCRETION || slot.mode === MODE.OUTFLOW)) {
+        slot.clock = discClock;
+      }
     }
 
     const u = this.uniforms;

@@ -802,7 +802,13 @@ float jetKnots(vec3 p, float clock) {
     float d = (az - zk) / 1.1;
     k += exp(-d * d) * smoothstep(3.0, 6.0, zk) * (1.0 - smoothstep(22.0, 30.0, zk));
   }
+  #ifdef FLIGHT_HORIZONS
+  // The thinner jets in this edition already carry their own light
+  // variation. Keep the moving highlights from breaking them into beads.
+  return k * 0.28;
+  #else
   return k;
+  #endif
 }
 
 // The white hole gets the same three. Its jets are its bipolar plumes: the
@@ -887,7 +893,13 @@ vec3 plumeMotion(vec3 p, float spin, float clock) {
   float plume = smoothstep(3.5, 8.0, axial);
   float front = sin(clock * 1.15 - radial * 0.31 - axial * 0.24 + spin * 19.0);
   p.xy *= 1.0 + front * mix(0.07, 0.025, plume);
-  p.z += sign(p.z) * front * mix(0.12, 1.05, plume);
+  #ifdef FLIGHT_HORIZONS
+  // Keep the thin disc continuous across its midplane.
+  float side = 2.0 * smoothstep(-0.4, 0.4, p.z) - 1.0;
+  #else
+  float side = sign(p.z);
+  #endif
+  p.z += side * front * mix(0.12, 1.05, plume);
   float angle = spin * clock * 2.2 + front * 0.018;
   float s = sin(angle);
   float c = cos(angle);
@@ -1059,6 +1071,18 @@ vec3 shape(vec3 p, float spin, int mode, mat3 tilt, float clock, vec3 pivot) {
   }
   vec3 q = p - pivot;
   if (mode == 4) {
+    #ifdef FLIGHT_HORIZONS
+    // The full program's dust revolves in the picture plane. Multiplying
+    // on the left undoes the view rotation, including pointer parallax.
+    if (spin == -1.0) {
+      // Keep successive rings in angular register however long the
+      // visitor pauses. A half-turn would fold the blend through zero.
+      float angle = 0.34 * sin(clock * 0.24);
+      float sn = sin(angle), cs = cos(angle);
+      q.xy = mat2(cs, sn, -sn, cs) * q.xy;
+      return pivot + q * mat3(modelViewMatrix);
+    }
+    #endif
     float ay = spin * sin(clock * 0.42);
     float ax = spin * 0.34 * sin(clock * 0.27 + 1.1);
     float sy = sin(ay), cy = cos(ay);
@@ -1311,13 +1335,25 @@ void main() {
   float stagger = fract(aSeed * 317.71);
   float m = clamp((uMorph - stagger * uStaggerSpan) / max(1e-3, 1.0 - uStaggerSpan), 0.0, 1.0);
   float md = clamp((m - 0.12 * (1.0 - aRoleB)) / 0.88, 0.0, 1.0);
+  #ifdef FLIGHT_HORIZONS
+  // The cover and program share a set of orbital slots. Expand the
+  // entire rim together as the lettering condenses inside it.
+  bool expandRing = uModeB == 4 && aAttrB.w == -1.0 && uModeA == 4 && aAttrA.w != -1.0;
+  // On the code cover the closing brace lands early. Lead the lettering
+  // enough to enclose it, while the portrait follows the slower erosion.
+  vec2 ringTiming = aAttrA.w == 0.0 ? vec2(0.0, 0.36) : vec2(0.23, 0.7);
+  if (expandRing) md = clamp((uMorph - ringTiming.x) / ringTiming.y, 0.0, 1.0);
+  #else
+  const bool expandRing = false;
+  const vec2 ringTiming = vec2(0.0, 1.0);
+  #endif
   float e = md * md * (3.0 - 2.0 * md);
   // Step 1b, the erosion (see the header): a front in place of the seed.
   bool erOn = false;
   float erLoose = 0.0;
   float erU = 0.0;
   float erDur = 1.0;
-  if (uErode.x > 1e-3) {
+  if (uErode.x > 1e-3 && !expandRing) {
     e = 0.0;
     md = 0.0;
     if (!(all(equal(position, aPosB)) && aAttrA.x == aAttrB.x)) {
@@ -1376,6 +1412,11 @@ void main() {
   float localReach = 1.35 + uArc * 0.16;
   float edgeReach = 8.0 + uArc * 0.55;
   float reach = mix(localReach, edgeReach, edgeRoute) * (0.18 + lane * lane * 0.92);
+  #ifdef FLIGHT_HORIZONS
+  // Matched filaments travel directly. The shutter derivative below must
+  // use the same path or the blur will point across the disc.
+  if ((uModeA == 5 && uModeB == 7) || expandRing) reach = 0.0;
+  #endif
   float handedness = uHand;
   float curve = sin(PI * e);
   float corkscrew = sin(PI * 2.0 * e + seedAngle) * curve;
@@ -1443,14 +1484,36 @@ void main() {
   float dust = 1.0 - role;
   float noiseRole = 0.03 + 0.97 * dust * dust;
   vec3 q = p * uNoiseScale + uTime * uNoiseSpeed + aSeed * 0.6;
+  #ifdef FLIGHT_HORIZONS
+  // Apply local motion only while these particles are outside the ring.
+  float freeMotion = mix(uModeA == 4 && aAttrA.w == -1.0 ? 0.0 : 1.0,
+                         uModeB == 4 && aAttrB.w == -1.0 ? 0.0 : 1.0, e);
+  noiseRole *= freeMotion;
+  #endif
   p += flow(q) * uNoise * (0.5 + 0.8 * aSeed) * noiseRole * (1.0 + 0.35 * flight);
 
-  // Under the pointer particles speed up and move around (touchStir): the
-  // same size and light, only motion, in every formation alike.
-  if (uPointerGain > 1e-3) p += touchStir(p, aSeed);
+  if (uPointerGain > 1e-3) {
+    vec3 stir = touchStir(p, aSeed);
+    #ifdef FLIGHT_HORIZONS
+    // The title's rigid, zero-rock grains sit inside the circular bezel.
+    // Release them to the pointer as they depart with the code.
+    if (uModeA == 4 && aAttrA.w == 0.0 && aRoleA == 1.0) stir *= smoothstep(0.0, 0.3, e);
+    stir *= freeMotion;
+    #endif
+    p += stir;
+  }
 
   vec4 mv = modelViewMatrix * vec4(p, 1.0);
   vec3 holeC = (modelViewMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+  #ifdef FLIGHT_HORIZONS
+  // The new ribbons put more of the budget into the disc. Reject the
+  // invisible side and outer radii of mirrorArch before its lens lookups.
+  if (uImage > 0.5 && (holeC.z - mv.z <= 0.5 || dot(p, p) >= 11.5 * 11.5)) {
+    gl_Position = vec4(0.0, 0.0, 2.0, 1.0);
+    gl_PointSize = 0.0;
+    return;
+  }
+  #endif
   float lensK = mix(uModeA == 5 ? 1.0 : 0.0, uModeB == 5 ? 1.0 : 0.0, e) * step(1e-4, uLens.x);
   // The backdrop (spin 0) takes uLensB.x of the lens, everything else all of it.
   float lensRs = uLens.x * (abs(uModeA == 5 ? aAttrA.w : aAttrB.w) < 1e-4 ? uLensB.x : 1.0);
@@ -1512,7 +1575,8 @@ void main() {
     d = mix(va * uRateA, vb * uRateB, e) * uShutter;
   }
   if (uMorphVel * uMorphShutter > 0.0 && uImage < 0.5) {
-    if (erOn) d += erodeVel * (uMorphVel * uMorphShutter);
+    if (expandRing) d += delta * (6.0 * md * (1.0 - md) / ringTiming.y) * uMorphVel * uMorphShutter;
+    else if (erOn) d += erodeVel * (uMorphVel * uMorphShutter);
     else d += (delta + curveSide * (PI * cos(PI * e) * reach * handedness))
        * (6.0 * md * (1.0 - md) / (0.88 * max(0.05, 1.0 - uStaggerSpan))) * uMorphVel * uMorphShutter;
   }

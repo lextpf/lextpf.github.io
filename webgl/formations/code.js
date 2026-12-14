@@ -12,7 +12,20 @@ import {
    another streaks across the whole frame and reads as rain). Both
    generators share a seed and write no rng before it, so the two bakes are
    identical past the text block. */
-const SHARED_SKY = (c) => sky(c, 'hero', 0, null, 'contact');
+const SHARED_SKY = (c) => c.flight
+  ? openingSky(c, c.count - c.cursor)
+  : sky(c, 'hero', 0, null, 'contact');
+
+// The fitted camera can move well outside the old sky's two authored
+// frusta. Give both shots one deep field behind their subject, including at
+// phone and portrait-tablet aspect ratios. No stars between camera and face.
+function openingSky(c, n) {
+  const rng = c.rng;
+  for (let i = 0; i < n; i++) {
+    c.write(rng.range(-215, 170), rng.range(-145, 145), rng.range(-90, -12),
+      0.16 + 0.6 * rng.unit() ** 3, rng.range(0.06, 0.65), rng.unit(), 0, 0.85);
+  }
+}
 // The portrait (avatar.js) writes the same sky after a text block of its own,
 // so it morphs into the program with the stars standing still.
 export { SHARED_SKY as heroSky };
@@ -94,6 +107,9 @@ export const PORTRAIT_SPLIT = Object.freeze([0.12, 0.04, 0]);
    draws from c.rng before calling this must not share the memo. */
 const SKY_MEMO = new Map();
 const PORTRAIT_SKY = (c) => {
+  // The fitted opening needs only a sparse sky and a little orbital dust.
+  // The rest of the original 16% goes back to the portrait's tone samples.
+  if (c.flight) return openingSky(c, Math.floor(c.count * 0.055));
   const key = `${c.count}:${c.cursor}`;
   const hit = SKY_MEMO.get(key);
   if (hit) {
@@ -154,7 +170,7 @@ export const mainfn = {
   pivot: MAIN_PIVOT,
   build(c) {
     const slots = c.ahead(textBlock(c.count));
-    writePlan(c, programPlan(c.count, slots).A, 0.08);
+    writePlan(c, programPlan(c.count, slots).A, 0.08, c.flight ? 1.55 : 1);
     SHARED_SKY(c);
   },
 };

@@ -329,6 +329,9 @@ uniform float uLens;
 uniform float uHorizon;
 uniform float uHorizonAlpha;
 uniform float uHorizonLight;
+#ifdef FLIGHT_HORIZONS
+uniform float uHorizonTravel;
+#endif
 uniform float uRing;
 uniform float uLensed;
 // The Doppler crescents (particle-system.js holeCrescent): x on and y the
@@ -482,6 +485,7 @@ void main() {
   // edge the horizon draws is a fixed number of pixels wide at any resolution.
   float pxH = 1.0 / uResolution.y;
 
+  #ifndef FLIGHT_HORIZONS
   if (uHorizon > 0.0001 && uHorizonAlpha > 0.0001) {
     vec3 nearLight = col * clamp(sc.a / max(dot(sc.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4), 0.0, 1.0);
     col -= nearLight;
@@ -601,6 +605,7 @@ void main() {
     }
     col += nearLight;
   }
+  #endif
 
   if (uHaze > 0.0001) {
     float r = length(aspectify(vUv - uCenter)) / max(uHazeScale, 0.05);
@@ -614,6 +619,11 @@ void main() {
     col += uHazeColor * density;
   }
 
+  #ifdef FLIGHT_HORIZONS
+  // The scene alpha records the luminance of the particles in front of the
+  // horizon. Retain their sharp texture before adding the bloom layers.
+  vec3 foreground = col * clamp(sc.a / max(dot(sc.rgb, vec3(0.2126, 0.7152, 0.0722)), 1e-4), 0.0, 1.0);
+  #endif
   // Bloom is looked up through the edge lens too, so glow stays on its light.
   vec2 bUv = edgeUv(vUv, 1.0);
   vec3 b0 = TENT4(tBloom0, bUv, uTexelB0);
@@ -622,11 +632,13 @@ void main() {
   vec2 fr = (vUv - uCenter) * 0.007 * uFringe;
   b2 = vec3(texture2D(tBloom2, bUv + fr).r, b2.g, texture2D(tBloom2, bUv - fr).b);
   float bloomOcclude = 1.0;
+  #ifndef FLIGHT_HORIZONS
   if (uHorizon > 0.0001 && uHorizonAlpha > 0.0001) {
     float hr = length(aspectify(vUv - uCenter));
     bloomOcclude = 1.0 - smoothstep(uHorizon + 1.25 * pxH, uHorizon - 1.25 * pxH, hr)
       * uHorizonAlpha * (1.0 - clamp(uHorizonLight, 0.0, 1.0));
   }
+  #endif
   col += b0 * uBloom * uBloomTight * bloomOcclude;
   col += b1 * uBloom * uBloomMid * bloomOcclude;
   col += b2 * uBloom * uBloomWide * bloomOcclude;
@@ -638,6 +650,55 @@ void main() {
     col += b2 * smudge * uDirt * 2.2 * bloomOcclude;
   }
 
+  #ifdef FLIGHT_HORIZONS
+  // Composite the shadow after scattered light. Only the near face of
+  // the tilted sheet and the approaching jet pass over the dark centre.
+  float shadow = 0.0;
+  if (uHorizon > 0.0001 && uHorizonAlpha > 0.0001) {
+    vec2 d = aspectify(vUv - uCenter) / uHorizon;
+    float r = length(d);
+    float light = uHorizonLight;
+    float px = pxH / uHorizon;
+    float edge = max(0.01, 1.3 * px);
+    // Contract the aperture as the source ignites. Its edge turns soft,
+    // avoiding a translucent disc left over the new spiral.
+    float aperture = 1.0 - smoothstep(0.0, 0.48, light);
+    float softness = edge + (1.0 - aperture) * 0.39;
+    float opening = 1.0 - smoothstep(aperture - softness, aperture + softness, r);
+    shadow = uHorizonAlpha * opening * (1.0 - smoothstep(0.31, 0.58, light));
+
+    // Let each thread's own heat show through a radial change in colour.
+    // The amber, heavily lensed disc cools into blue-white outflow.
+    float y = dot(col, vec3(0.2126, 0.7152, 0.0722));
+    vec3 fall = mix(vec3(1.78, 0.75, 0.36), vec3(0.54, 0.72, 1.34), smoothstep(1.25, 3.2, r));
+    vec3 rise = mix(vec3(0.68, 1.07, 1.38), vec3(0.38, 0.65, 1.59), smoothstep(0.68, 3.3, r));
+    col = mix(col, y * mix(fall, rise, light), 0.81 * uHorizonAlpha);
+    // The full wings unfold in the passage, then recede beneath copy.
+    float reading = (1.0 - uHorizonTravel) * uHorizonAlpha;
+    float margins = smoothstep(1.65, 3.7, r);
+    col *= 1.0 - margins * reading * 0.91;
+    col *= 1.0 - reading * light * (1.0 - smoothstep(0.17, 0.30, vUv.y));
+
+    // A subpixel hot edge and a longer scattering tail on the side that
+    // turns toward us. The larger, bent arcs come from the particle lens.
+    float beam = 0.5 + 0.5 * dot(d / max(r, 0.001), vec2(cos(uCrescent.y), sin(uCrescent.y)));
+    float limb = abs(r - aperture);
+    float narrow = (limb - edge) / max(0.018, px);
+    float glint = exp(-narrow * narrow) + 0.38 * exp(-limb * 12.0) + 0.04 * exp(-limb * 2.0);
+    col += vec3(1.0, 0.42, 0.135) * glint * (0.41 + 1.75 * beam * beam) * uRing
+      * uHorizonAlpha * aperture * aperture;
+    // Keep the crossing disc the same colour on both sides of the limb.
+    float nearY = dot(foreground, vec3(0.2126, 0.7152, 0.0722));
+    col = mix(col, mix(foreground, nearY * fall, 0.81), shadow);
+    // A hot, borderless source replaces the shadow from the inside out.
+    float heart = exp(-r * r * mix(25.0, 3.4, light));
+    float flare = exp(-abs(d.y) * 57.0 - abs(d.x) * 2.35);
+    float rays = 0.5 + 0.5 * cos(atan(d.y, d.x + 0.00001) * 9.0 + r * 0.85);
+    vec3 glow = vec3(0.89, 0.95, 1.0) * (heart * 1.82 + flare * uHorizonTravel * 0.32)
+      + vec3(0.29, 0.59, 1.0) * ((0.30 + 0.15 * rays * rays) * exp(-r * 1.84));
+    col += glow * uHorizonAlpha * smoothstep(0.38, 0.96, light);
+  }
+  #endif
   col *= uExposure;
   col *= vec3(1.0 + uTemp * 0.09, 1.0 + uTemp * 0.012, 1.0 - uTemp * 0.075);
   float luma = dot(col, vec3(0.2126, 0.7152, 0.0722));
@@ -662,6 +723,10 @@ void main() {
   float d2 = hash(vUv * uResolution.yx + fract(uTime * 0.913) * 71.0);
   srgb += (g + d2 - 1.0) * (0.85 / 255.0);
   float a = clamp(max(srgb.r, max(srgb.g, srgb.b)) * 3.2, 0.0, 1.0);
+  #ifdef FLIGHT_HORIZONS
+  // Black pixels would otherwise be transparent to the page's sky.
+  a = max(a, shadow);
+  #endif
   gl_FragColor = vec4(srgb, a);
 }
 `;

@@ -194,6 +194,7 @@ export class PostProcessing {
     });
 
     this.composite = new THREE.ShaderMaterial({
+      defines: options.flight ? { FLIGHT_HORIZONS: 1 } : {},
       vertexShader: fullscreenVertex,
       fragmentShader: compositeFragment,
       uniforms: {
@@ -224,6 +225,7 @@ export class PostProcessing {
         uHorizon: { value: 0 },
         uHorizonAlpha: { value: 0 },
         uHorizonLight: { value: 0 },
+        uHorizonTravel: { value: 0 },
         uRing: { value: 0 },
         uLensed: { value: 0 },
         uCrescent: { value: new THREE.Vector4() },
@@ -679,6 +681,9 @@ export class PostProcessing {
     // the disc near full brightness over a field that had already faded.
     u.uHorizonAlpha.value = horizonAssembly * Math.pow(state.presence ?? 1, 2.5);
     u.uHorizonLight.value = state.horizonLightBase || 0;
+    u.uHorizonTravel.value = holeA && holeB && state.sceneA !== state.sceneB
+      ? smootherstep(remap(state.morph, 0.02, 0.22)) * (1 - smootherstep(remap(state.morph, 0.76, 1)))
+      : 0;
     u.uCenter.value.copy(focusPoint.centre);
     u.uHaze.value = state.haze;
     u.uHazeScale.value = state.hazeScale;

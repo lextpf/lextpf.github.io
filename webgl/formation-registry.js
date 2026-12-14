@@ -2,12 +2,14 @@
 import { makeRng, seededOrder } from './lib/random.js';
 import { MODE } from './lib/modes.js';
 import { GENERATORS } from './formations/index.js';
+import { FLIGHT_GENERATORS, INSTRUMENT_START, FILAMENT_START, drawFlightDetails } from './formations/flight.js';
 
 export { MODE };
 
 export class FormationRegistry {
-  constructor(count) {
+  constructor(count, flight = false) {
     this.count = count;
+    this.flight = flight;
     // One permutation, shared by every formation baked through this registry.
     // See the note on ctx.write below for why it exists.
     this.order = seededOrder(count, 0x5e3d);
@@ -18,7 +20,7 @@ export class FormationRegistry {
     const cached = this.cache.get(id);
     if (cached) return cached;
 
-    const generator = GENERATORS[id];
+    const generator = (this.flight && FLIGHT_GENERATORS[id]) || GENERATORS[id];
     if (!generator) throw new Error(`[universe] unknown formation "${id}"`);
 
     const count = this.count;
@@ -32,6 +34,7 @@ export class FormationRegistry {
     // never interfere and a formation bakes identically every time.
     const ctx = {
       count,
+      flight: this.flight,
       rng: makeRng(generator.seed),
       get cursor() {
         return cursor;
@@ -94,6 +97,15 @@ export class FormationRegistry {
     };
 
     generator.build(ctx);
+    if (this.flight) {
+      // Reuse a fixed slice of the shared permutation so these points keep
+      // their identity across scenes, without increasing the vertex budget.
+      const end = cursor;
+      const opening = id === 'mainfn' || id === 'avatar' || id === 'program' || id === 'programPortrait';
+      cursor = Math.floor(count * (opening ? INSTRUMENT_START : FILAMENT_START));
+      drawFlightDetails(ctx, id);
+      cursor = end;
+    }
     // Park whatever the generator did not use on a wide invisible ellipse at
     // size 0. Every formation has to be exactly `count` long: the shader blends
     // particle i of A with particle i of B and cannot bounds-check per vertex.

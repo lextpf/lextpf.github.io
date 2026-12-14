@@ -1021,16 +1021,21 @@ function named(c, n, put, s) {
   // of it is still whole letters.
   const labels = GALAXY_CARRIED.map(({ name }) => textStipple(name, s, 0.78).filter((_, i) => i % 2 === 0));
   const labelTotal = labels.reduce((sum, l) => sum + l.length, 0);
+  const labelOffset = c.flight ? 0.7 : 1.6;
   const knots = apportion(Math.max(0, n - labelTotal), GALAXY_CARRIED.map(() => 1));
-  GALAXY_CARRIED.forEach(({ at }, i) => {
+  GALAXY_CARRIED.forEach(({ name, at }, i) => {
     const spin = galaxyCarrySpin(i, PATTERN);
-    knot(c, knots[i], at, 0.36, 901 + i * 13, (x, y, z, rk, rr) => {
-      put(x, y, z, rk % 6 === 0 ? rng.range(0.5, 0.8) : rng.range(0.16, 0.34) * Math.max(0.5, 1.2 - rr * 0.15),
+    // Keep seal's final letter clear of the inner arm on approach. Move
+    // its marker and type together in the camera-facing cluster.
+    const centre = c.flight && name === 'seal' ? [at[0] - 0.62, at[1], at[2]] : at;
+    knot(c, knots[i], centre, c.flight ? 0.17 : 0.36, 901 + i * 13, (x, y, z, rk, rr) => {
+      const size = rk % 6 === 0 ? rng.range(0.5, 0.8) : rng.range(0.16, 0.34) * Math.max(0.5, 1.2 - rr * 0.15);
+      put(x, y, z, c.flight ? size * 0.15 : size,
         rng.range(0.0, 0.1), 0.7, spin, 0.95);
     });
     labels[i].forEach((q) => {
-      const off = untilt([0, 1, 2].map((d) => VIEW.right[d] * (1.6 + q.x) + VIEW.up[d] * (q.y - 0.32)));
-      put(at[0] + off[0], at[1] + off[1], at[2] + off[2], rng.range(0.26, 0.4), 0.6 + rng.bell() * 0.04, 0.7, spin, 1);
+      const off = untilt([0, 1, 2].map((d) => VIEW.right[d] * (labelOffset + q.x) + VIEW.up[d] * (q.y - 0.32)));
+      put(centre[0] + off[0], centre[1] + off[1], centre[2] + off[2], rng.range(0.26, 0.4), 0.6 + rng.bell() * 0.04, 0.7, spin, 1);
     });
   });
 }
@@ -1087,6 +1092,84 @@ function inflow(c, n, write) {
   });
 }
 
+// A pair of continuous arms for the closer flight camera. Sample evenly
+// in radius (and hence arc length on a logarithmic spiral) so that most
+// of the stars resolve the outer turns, away from the little gold core.
+function flightArms(c, n, put) {
+  const { rng } = c;
+  const companionTurn = 0.3 + WIG(COMP_R, 1);
+  apportion(n, [0.47, 0.53]).forEach((count, k) => {
+    const grid = progressiveGrid(c.ahead(count));
+    const end = k ? COMP_R : 22.8;
+    for (let j = 0; j < count; j++) {
+      const u = (grid[j] + rng.range(0.04, 0.96)) / count;
+      const r = 0.82 + u * (end - 0.82);
+      const phase = 0.83 * r + 2.4 * k;
+      const ripple = 0.026 * Math.sin(phase) + 0.012 * Math.sin(1.66 * r - k);
+      const bend = k ? clamp01((r - 16.5) / (COMP_R - 16.5)) : 0;
+      const bridge = bend * bend * (3 - 2 * bend);
+      const ridge = A0 + k * Math.PI + PITCH * Math.log(r / R0) +
+        ripple * (1 - bridge) + companionTurn * bridge;
+
+      // Separate a narrow inner thread from the bright ridge by a dark
+      // lane. Looser blue feathers trail only along the opposite edge.
+      const lane = rng.unit();
+      const thread = lane < 0.15;
+      const feather = lane > 0.75;
+      const width = (0.16 + 0.036 * r) * (1 + 0.12 * Math.sin(phase * 1.33));
+      const offset = thread ? 1.55 + 0.17 * Math.cos(phase) + 0.48 * rng.bell()
+        : feather ? -1.35 + 0.54 * Math.sin(1.49 * phase) + 1.34 * rng.bell() : 0.94 * rng.bell();
+      const angle = ridge + width * offset / (r * SIN_PSI);
+      const x = r * Math.cos(angle), z = r * Math.sin(angle);
+      const y = warpAt(x, z) * (1 - bridge) + COMP[1] * bridge + width * 0.39 * rng.bell();
+      const fade = clamp01((1 - u) * (k ? 4.8 : 3.9)) * (0.48 + 0.52 * clamp01(r / 5));
+      const wave = 0.89 + 0.17 * Math.sin(1.63 * phase) + 0.09 * Math.cos(3.9 * phase + k);
+      const star = rng.chance(0.021);
+      const size = (star ? rng.range(0.42, 0.62) : rng.range(0.15, 0.34))
+        * (thread ? 0.74 : feather ? 0.65 : 1) * wave * Math.sqrt(fade);
+      const tint = r < 2.6 ? 2.66 : star ? 0.14 : thread ? 0.35 : feather ? 0.94 : 0.68;
+      put(x, y, z, size, tint, u, PATTERN, 0.95);
+    }
+  });
+}
+
+function flightGalaxy(c, put, putBody, write) {
+  // The shared stardust pass overwrites 66.3–69.1% of the slots. Keep
+  // that range in the loose field, clear of the arms and project names.
+  const [core, centre, spiral, stars, satellite, clouds, labels, bursts, flow, disc, sky] =
+    c.split([0.012, 0.024, 0.615, 0.086, 0.024, 0.026, 0.053, 0.006, 0.041, 0.065, 0.048]);
+  const dim = (place, scale) => (x, y, z, size, tint, pulse, spin, rigidity) =>
+    place(x, y, z, size * scale, tint, pulse, spin, rigidity);
+  nucleus(c, core, (x, y, z, size, tint, pulse, spin, rigidity) =>
+    put(x * 0.68, y * 0.68, z * 0.68, size * 0.41, tint, pulse, spin, rigidity));
+  bulge(c, centre, dim(put, 0.55));
+  flightArms(c, spiral, putBody);
+  field(c, stars, dim(put, 0.58));
+  companion(c, satellite, dim(putBody, 0.36));
+  nebulae(c, clouds, dim(put, 0.45));
+  named(c, labels, putBody, c.count / 100000);
+  supernovae(c, bursts, dim(putBody, 0.37));
+  inflow(c, flow, dim(write, 0.66));
+  glow(c, disc, dim(put, 0.62));
+  skyField(c, sky);
+}
+
+function skyField(c, nSky) {
+  backdrop(c, nSky, {
+    ...cameraOf(PROJECTS),
+    aspect: 2.1,
+    jitter: 0.7,
+    also: [{ ...cameraOf(PROJECTS_REDUCED), aspect: 1.9 }],
+    depth: [96, 140],
+    size: c.flight ? [0.16, 0.53] : [0.2, 0.8],
+    lean: 2.6,
+    tint: [0, 0.12],
+    pulse: [0.88, 1],
+    mode: MODE.SPIN_Y,
+    tilt: TILT,
+  });
+}
+
 export const galaxy = {
   seed: 0x6606,
   touch: { mode: 1, radius: 11, strength: 3.0 },
@@ -1095,11 +1178,6 @@ export const galaxy = {
   tilt: TILT,
   warmRadius: 26,
   build(c) {
-    const s = c.count / 100000;
-    const [nNuc, nBulge, nGlow, nArms, nThird, nField, nHii, nBlue, nBridge, nComp, nPlume, nOuter, nNeb, nBurst, nFountain,
-      nSpurs, nNuclear, nOuterArm, nGiants, nShells, nHalo, nGlob, nDust, nNamed, nDeep, nTail, nStreams, nSupernovae, nFlow, nSky] =
-      c.split([0.035, 0.08, 0.066, 0.13, 0.03, 0.024, 0.03, 0.03, 0.025, 0.05, 0.015, 0.012, 0.06, 0.012, 0.025,
-        0.025, 0.01, 0.012, 0.008, 0.01, 0.03, 0.01, 0.026, 0.053, 0.015, 0.035, 0.02, 0.028, 0.05, 0.039]);
     // The spiral is written about the galaxy's centre and lifted by the disc's
     // warp; the companion and what belongs to it (putBody) sit off the disc
     // and take no warp; the still layers are in world space (already
@@ -1107,6 +1185,13 @@ export const galaxy = {
     const put = (x, y, z, size, tint, stagger, spin, rigidity) => c.write(x, y + warpAt(x, z), z + CENTRE_Z, size, tint, stagger, spin, rigidity);
     const putBody = (x, y, z, size, tint, stagger, spin, rigidity) => c.write(x, y, z + CENTRE_Z, size, tint, stagger, spin, rigidity);
     const write = (x, y, z, size, tint, stagger, spin, rigidity) => c.write(x, y, z, size, tint, stagger, spin, rigidity);
+    if (c.flight) return flightGalaxy(c, put, putBody, write);
+
+    const s = c.count / 100000;
+    const [nNuc, nBulge, nGlow, nArms, nThird, nField, nHii, nBlue, nBridge, nComp, nPlume, nOuter, nNeb, nBurst, nFountain,
+      nSpurs, nNuclear, nOuterArm, nGiants, nShells, nHalo, nGlob, nDust, nNamed, nDeep, nTail, nStreams, nSupernovae, nFlow, nSky] =
+      c.split([0.035, 0.08, 0.066, 0.13, 0.03, 0.024, 0.03, 0.03, 0.025, 0.05, 0.015, 0.012, 0.06, 0.012, 0.025,
+        0.025, 0.01, 0.012, 0.008, 0.01, 0.03, 0.01, 0.026, 0.053, 0.015, 0.035, 0.02, 0.028, 0.05, 0.039]);
     nucleus(c, nNuc, put);
     bulge(c, nBulge, put);
     glow(c, nGlow, put);
@@ -1136,18 +1221,6 @@ export const galaxy = {
     named(c, nNamed, putBody, s);
     deep(c, nDeep, write);
     inflow(c, nFlow, write);
-    backdrop(c, nSky, {
-      ...cameraOf(PROJECTS),
-      aspect: 2.1,
-      jitter: 0.7,
-      also: [{ ...cameraOf(PROJECTS_REDUCED), aspect: 1.9 }],
-      depth: [96, 140],
-      size: [0.2, 0.8],
-      lean: 2.6,
-      tint: [0, 0.12],
-      pulse: [0.88, 1],
-      mode: MODE.SPIN_Y,
-      tilt: TILT,
-    });
+    skyField(c, nSky);
   },
 };

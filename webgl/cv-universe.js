@@ -11,6 +11,8 @@ import { PerformanceManager, QualityTrial, TIERS, VsyncEstimator, detectTier, sh
 import { clamp, clamp01, smootherstep } from './lib/random.js';
 import { AVATAR } from './lib/modes.js';
 import { BLACK_HOLE_HORIZON } from './formations/blackhole.js';
+import { MAIN_PIVOT } from './formations/code-kit.js';
+import { flightScore, placeFlightColumns, trackOpening, moveFlightCamera } from './flight.js';
 
 const HORIZON_WORLD_RADIUS = BLACK_HOLE_HORIZON;
 
@@ -107,9 +109,11 @@ class WebGLExperience {
     this.tier = this.trial ? 'high' : this.reduced ? 'low' : detectTier(gl);
     const settings = TIERS[this.tier];
 
-    this.registry = new FormationRegistry(settings.count);
+    this.flight = this.root.hasAttribute('data-cv-flight');
+    this.registry = new FormationRegistry(settings.count, this.flight);
     this.particles = new ParticleSystem(this.registry, settings.count);
     this.post = new PostProcessing(this.renderer, {
+      flight: this.flight,
       bloomLevels: this.reduced ? 2 : settings.bloomLevels,
       trails: this.reduced ? false : settings.trails,
       // No camera shutter under reduced motion: like the trails it smears the
@@ -122,12 +126,20 @@ class WebGLExperience {
     });
     this.rig = new CameraRig(1);
     this.pointer = new PointerController(this.reduced ? 0 : settings.parallax);
-    this.timeline = this.reduced
-      ? new ScrollTimeline(REDUCED_CHAPTERS, { ignition: [0.35, 0.9] })
-      : new ScrollTimeline(CHAPTERS);
+    const score = this.reduced ? REDUCED_CHAPTERS : CHAPTERS;
+    this.timeline = new ScrollTimeline(this.flight ? flightScore(score, this.reduced) : score, {
+      ignition: this.reduced ? [0.35, 0.9] : this.flight ? [0.39, 0.77] : undefined,
+      flight: this.flight && !this.reduced,
+    });
     // The hero's portrait (chapters.js PORTRAIT_VARIANTS), staged before the
     // first sample so the formations baked at boot are the ones on screen.
     this.heroEl = document.getElementById('hero');
+    this.codeAnchor = this.flight ? document.querySelector('#hero .hero-constellation') : null;
+    if (this.codeAnchor && typeof ResizeObserver === 'function') {
+      this._codeObserver = new ResizeObserver(() => this.fitPortrait());
+      this._codeObserver.observe(this.codeAnchor);
+      this._codeObserver.observe(this.heroEl);
+    }
     this.portrait = null;
     this.stagePortrait();
     // The variant chooser can set the variant after boot.
@@ -467,7 +479,8 @@ class WebGLExperience {
       this.bufferHeight = height;
       this.aspect = width / height;
       this.rig.setAspect(this.aspect);
-      this.narrow = cssWidth < 820;
+      this.narrow = cssWidth < 820 || (this.flight && cssWidth <= cssHeight);
+      if (this.flight) placeFlightColumns(this.timeline.chapters, this.narrow, this.aspect);
     }
     this.post.setSize(width, height);
     // The portrait's camera is fitted to the medallion at this size.
@@ -595,9 +608,9 @@ class WebGLExperience {
      and the band into contact blends from it like any authored camera. */
   fitPortrait() {
     const p = this.portrait;
-    if (!p || !(this.cssWidth > 0 && this.cssHeight > 0)) return;
-    const el = p.anchor;
-    if (!el.isConnected || !el.offsetWidth) return;
+    if (!(this.cssWidth > 0 && this.cssHeight > 0)) return;
+    const el = p ? p.anchor : this.codeAnchor;
+    if (!el?.isConnected || !el.offsetWidth) return;
     let x = 0;
     let y = 0;
     for (let e = el; e; e = e.offsetParent) {
@@ -605,16 +618,26 @@ class WebGLExperience {
       y += e.offsetTop;
     }
     const rem = parseFloat(getComputedStyle(this.root).fontSize) || 16;
-    const radius = (el.offsetWidth / 2 - p.spec.inset * rem) * (p.spec.scale || 1);
+    const radius = p ? (el.offsetWidth / 2 - p.spec.inset * rem) * (p.spec.scale || 1) : el.offsetWidth / 2;
     if (!(radius > 0)) return;
     const W = this.cssWidth;
     const H = this.cssHeight;
     const sx = ((x + el.offsetWidth / 2) / W) * 2 - 1;
     const sy = 1 - ((y + el.offsetHeight / 2) / H) * 2;
-    const h = p.hero;
+    const h = p ? p.hero : this.timeline.chapters[0];
+    if (!h || h.id !== 'hero') return;
     const t = Math.tan((h.fov * Math.PI) / 360);
-    const [ax, ay, az] = AVATAR.centre;
-    const D = AVATAR.side / 2 / ((radius / (H / 2)) * t);
+    // The non-portrait opening spans eighteen units across both lines of
+    // code with one unit of side bearing on each side inside the plate.
+    const [ax, ay, az] = p ? AVATAR.centre : MAIN_PIVOT;
+    const D = (p ? AVATAR.side / 2 : 10) / ((radius / (H / 2)) * t);
+    // At phone aspect ratios the fitted plate sits up to three times
+    // farther away. Recover the energy lost to perspective attenuation.
+    if (this.flight) {
+      this.flightHeroHeight = this.heroEl.offsetHeight;
+      h.size = clamp(D / (p ? 58 : 86), 1.04, 1.72);
+      if (p && !this.reduced) h.camDelay = this.narrow ? 0.04 : 0.26;
+    }
     // Head-on across: the camera stands in front of the portrait and a lens
     // shift (frameX, in half-widths) carries it out to the medallion, so a
     // medallion at the side of the frame still sees the face straight on.
@@ -634,7 +657,7 @@ class WebGLExperience {
     }
     h.tgtY = camY;
     h.tgtZ = az;
-    p.fit = { sx, sy, radius, D };
+    if (p) p.fit = { sx, sy, radius, D };
     this.dirty = true;
   }
 
@@ -734,6 +757,10 @@ class WebGLExperience {
     // Scroll speed in design px, so the same scroll drives the effects alike at any zoom.
     state.velocity = live.velocity / this.designScale;
     this.reframe(state);
+    if (this.flight && !this.reduced) {
+      trackOpening(state, this.timeline.lastY, this.flightHeroHeight, this.cssHeight, this.narrow);
+      moveFlightCamera(state, this.timeline, this.narrow);
+    }
     state.size *= this.densitySize * SIZE_TRIM;
     // Debug-panel escape hatches, both no-ops in production: `overrides` pins
     // individual knobs to slider values, `review` pins a single formation so it
@@ -1040,6 +1067,7 @@ class WebGLExperience {
     if (this._variantObserver) this._variantObserver.disconnect();
     // Puts the authored hero and contact back and lets the photo return.
     this.stagePortrait(false);
+    this._codeObserver?.disconnect();
     this.timeline.dispose();
     this.pointer.dispose();
     this.rig.dispose();

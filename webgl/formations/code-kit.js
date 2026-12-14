@@ -315,6 +315,8 @@ const XC = CODE.x0 + 11;
 const lineY = (l) => CODE.y2 - (l - 2) * CODE.lh;
 const lineZ = (l, x) => PROGRAM_LINES[l].scope * CODE.depth - CODE.curve * (x - XC) * (x - XC);
 export const PROGRAM_PIVOT = [XC, lineY(4.5), 0];
+// Centre of the complete ink bounds, including the header above main().
+export const PROGRAM_CENTRE = [1.35, -1.2, 0];
 // The hero block's anchor (the first column of `main`'s baseline) and scale:
 // it sits where the crystal did, right of the hero's text, and is drawn at
 // HERO_SCALE because the hero camera is 62 units out. Raised by twice the
@@ -715,9 +717,9 @@ export function stackPlan(count, slots) {
 
 /* Write one plan into the registry, write j at cursor j. A plan may carry a
    per-write spin (the call graph's rock by depth); otherwise `spin`. */
-export function writePlan(c, P, spin) {
+export function writePlan(c, P, spin, gain = 1) {
   for (let j = 0; j < P.size.length; j++) {
     const sp = Number.isNaN(P.spin[j]) ? spin : P.spin[j];
-    c.write(P.x[j], P.y[j], P.z[j], P.size[j], P.tint[j], P.phase[j], sp, P.rig[j]);
+    c.write(P.x[j], P.y[j], P.z[j], P.size[j] * gain, P.tint[j], P.phase[j], sp, P.rig[j]);
   }
 }

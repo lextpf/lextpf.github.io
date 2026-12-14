@@ -85,6 +85,10 @@ export class ScrollTimeline {
     // shorter timeline, instead of a dead stop where that section used to be.
     this.chapters = chapters.filter((c) => document.querySelector(c.selector));
     this.elements = this.chapters.map((c) => document.querySelector(c.selector));
+    this.passages = options.flight ? this.elements.map(el => {
+      const prev = el.previousElementSibling;
+      return prev?.classList.contains('flight-passage') ? prev : null;
+    }) : null;
     // The morph range over which a black hole turns white. The default leaves a
     // dark beat before a quick ignition; reduced motion asks for a slow one.
     this.ignition = options.ignition || [0.52, 0.74];
@@ -150,6 +154,7 @@ export class ScrollTimeline {
       this._observer = new ResizeObserver(this._measure);
       this._observer.observe(document.documentElement);
       this.elements.forEach((el) => this._observer.observe(el));
+      this.passages?.forEach(el => { if (el) this._observer.observe(el); });
     }
     // Height-only viewport changes (mobile URL bar, devtools dock) resize none of
     // the observed boxes on a page taller than the viewport, but BAND is in H.
@@ -194,17 +199,24 @@ export class ScrollTimeline {
     // first chapter, the first hold as well): the portrait's 0 starts its
     // dissolve on the first pixel of scroll.
     const first = (this.chapters[0] && this.chapters[0].band) || {};
-    let prevEnd = first.hold != null ? 0 : BAND.firstHold * H;
+    let prevEnd = first.hold != null || this.passages?.[1]?.offsetHeight ? 0 : BAND.firstHold * H;
     for (let i = 0; i < bs.length; i++) {
       // A chapter may lengthen the band that leaves it (`band` in chapters.js):
       // the hero's growth into the program is read over most of a screen.
       const own = this.chapters[i].band || {};
-      const arrive = own.arrive ?? BAND.arrive;
-      const maxLen = own.maxLen ?? BAND.maxLen;
+      // The unpinned passages are part of the actual page. Start opening
+      // the next scene as the previous text leaves and land before its
+      // heading crosses the middle of the screen. The first shot lets the
+      // title start to unfold with the reader's first scroll.
+      const passage = this.passages?.[i + 1]?.offsetHeight || 0;
+      // Let the full program settle before the Contact panel reaches
+      // the bottom of its circle.
+      const arrive = passage ? (i === 0 ? 1.03 : 0.58) : own.arrive ?? BAND.arrive;
+      const maxLen = passage ? passage / H + 0.17 : own.maxLen ?? BAND.maxLen;
       const idealLen = own.idealLen ?? BAND.idealLen;
-      const minHold = own.hold ?? BAND.minHold;
+      const minHold = passage && !i ? 0 : own.hold ?? BAND.minHold;
       const endIdeal = tops[i + 1] - arrive * H;
-      let start = Math.max(endIdeal - maxLen * H, prevEnd + minHold * H);
+      let start = passage && !i ? 0 : Math.max(endIdeal - maxLen * H, prevEnd + minHold * H);
       let end = Math.max(endIdeal, start + idealLen * H);
       end = Math.min(end, maxScroll - BAND.tail * H);
       if (end - start < BAND.minLen * H) start = Math.max(prevEnd, end - BAND.minLen * H);

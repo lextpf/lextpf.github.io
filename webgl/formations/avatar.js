@@ -42,7 +42,7 @@ import { portraitSky, PORTRAIT_SPLIT } from './code.js';
    - Two blocks. The program's text block, then the portrait's sky (code.js
      portraitSky: a desktop field and an explicit phone layer), then every
      write left: more of the same tone walk, carried on where the first block
-     stopped. About 84% of the budget is the face. In each block the writes
+     stopped. The face uses 84% of the budget (94.5% in flight). The writes
      are ranked by slot, the stars and glasses lowest (every cut keeps them),
      so a cut keeps an even prefix of the walk.
    - One sky with the program. programPortrait writes the same text block, the
@@ -64,6 +64,17 @@ const RIMS = [
   { c: [0.3983, 0.4095], r: [0.0683, 0.0612], glint: 5.5 },
   { c: [0.6008, 0.4124], r: [0.0681, 0.0616], glint: 5.24 },
 ];
+// The wire on the original rises into a flatter arch near the temples.
+// Fit its radius from the highlights above and the dark edge below. The
+// same profile locates both the glints and the shadow on the face.
+const WIRE = [
+  { c: [500 / 1254, 514 / 1254], r: [88 / 1254, 77.5 / 1254], side: -1 },
+  { c: [753 / 1254, 517 / 1254], r: [88 / 1254, 77.5 / 1254], side: 1 },
+];
+function wireRadius(x, y) {
+  const top = Math.min(0, y);
+  return 1 + x * x * (0.24 * top * top - 0.07 * y - 0.02) - 0.035 * x * y;
+}
 const BRIDGE = [[0.4665, 0.3876], [0.4745, 0.3740], [0.5255, 0.3740], [0.5335, 0.3844]];
 const HINGES = [[[0.3301, 0.3796], [0.3030, 0.3788]], [[0.6691, 0.3844], [0.6954, 0.3812]]];
 const STARS = [
@@ -335,13 +346,47 @@ function placer(m) {
   };
 }
 
+// Recover the contrast lost when the wire and the skin behind it fall
+// into the same texel. Keep the shadow on the face's own depth surface.
+function wireShadow(u, v) {
+  if (v < 0.33 || v > 0.49 || u < 0.3 || u > 0.7) return 1;
+  const across = Math.abs(u - 0.5);
+  if (across < 0.035) {
+    // Narrow reflection on the nose bridge with shade just beneath it.
+    const gap = Math.abs(v - (0.38 + 6 * across * across));
+    const bridge = (1 - smooth(0.001, 0.008, gap)) * (1 - smooth(0.025, 0.035, across));
+    if (bridge > 0) return 1 - 0.19 * bridge;
+  }
+  const rim = WIRE[u < 0.5 ? 0 : 1];
+  const x = rim.side * (u - rim.c[0]) / rim.r[0];
+  const y = (v - rim.c[1] - 0.002) / rim.r[1];
+  const r = Math.sqrt(x * x + y * y);
+  if (r < 0.8 || r > 1.3) return 1;
+  const d = Math.abs(r - wireRadius(x / r, y / r));
+  return 0.82 + 0.18 * smooth(0.017, 0.119, d);
+}
+
+// Soften the transition from skin to stubble along each cheek. Follow
+// the narrowing jaw and leave the moustache, chin and hand untouched.
+function cheekTone(u, v, tone) {
+  const side = Math.min(u, 1 - u);
+  if (v < 0.415 || v > 0.66 || side > 0.4) return tone;
+  const jaw = Math.max(0, v - 0.49);
+  const d = side - (0.303 + 2.95 * jaw * jaw);
+  const fade = smooth(0.415, 0.48, v) * (1 - smooth(0.57, 0.66, v)) * (1 - smooth(0.36, 0.4, side));
+  const edge = 1 - smooth(-0.02, 0.014, d);
+  const soft = smooth(-0.009, 0.014, d) * (1 - smooth(0.02, 0.048, d));
+  return tone * (1 - 0.78 * edge * fade) + 0.59 * soft * fade * Math.max(0, 0.55 - tone);
+}
+
 // One tone point: its light and colour are the photo's (shade cools a little
 // toward the accent).
-function toneAt(m, f, u, v, h) {
-  const t = clamp01(bilinear(m.tone, m.N, u, v));
+function toneAt(m, f, u, v, h, flight) {
+  const raw = clamp01(bilinear(m.tone, m.N, u, v));
+  const t = flight ? cheekTone(u, v, raw) : raw;
   return {
     z: f.wz(f.depthAt(u, v)),
-    size: toneSize(t) * (0.94 + 0.12 * h),
+    size: toneSize(t) * (0.94 + 0.12 * h) * (flight ? wireShadow(u, v) : 1),
     tint: 0.5 * Math.pow(1 - t, 1.5),
     phase: f.sweep(u, v, h),
   };
@@ -353,10 +398,10 @@ const toneRef = (count) => Math.round(count * 0.84);
 /* The block before the sky (the program's text block, write j the program's
    write j): the stars, the glasses, then the tone walk with a little dust
    merged in by fraction. */
-function avatarPlan(count, slots) {
+function avatarPlan(count, slots, flight = false) {
   const T = slots.length;
   // The points do not depend on the slots, the ranks do: keyed on both ends.
-  const key = `A:${count}:${T}:${T ? slots[0] : 0}:${T ? slots[T - 1] : 0}`;
+  const key = `A:${flight}:${count}:${T}:${T ? slots[0] : 0}:${T ? slots[T - 1] : 0}`;
   const cached = PLANS.get(key);
   if (cached) return cached;
   const m = maps();
@@ -385,12 +430,18 @@ function avatarPlan(count, slots) {
   // The glasses, by length, each part on its own golden-ratio order.
   cur = KIND.glasses;
   const parts = [];
-  RIMS.forEach((rim) => {
-    const len = 2 * Math.PI * Math.sqrt((rim.r[0] * rim.r[0] + rim.r[1] * rim.r[1]) / 2);
+  RIMS.forEach((base, i) => {
+    // Keep the original allocation so the tone walk and its slot order
+    // stay identical even where the wire profile changes.
+    const len = 2 * Math.PI * Math.sqrt((base.r[0] * base.r[0] + base.r[1] * base.r[1]) / 2);
+    const rim = flight ? WIRE[i] : base;
     parts.push({ len, at: (t) => {
       const th = t * 2 * Math.PI;
-      const lit = Math.pow(Math.max(0, Math.cos(th - rim.glint)), 2);
-      return [rim.c[0] + Math.cos(th) * rim.r[0], rim.c[1] + Math.sin(th) * rim.r[1], lit];
+      const lit = Math.pow(Math.max(0, Math.cos(th - base.glint)), 2);
+      const x = Math.cos(th), y = Math.sin(th);
+      const radius = flight ? wireRadius(rim.side * x, y) : 1;
+      const light = flight ? 0.54 * lit + 0.46 * smooth(0.16, -0.75, y) : lit;
+      return [rim.c[0] + x * rim.r[0] * radius, rim.c[1] + y * rim.r[1] * radius, light];
     } });
   });
   const cubic = (p, t) => {
@@ -411,7 +462,9 @@ function avatarPlan(count, slots) {
   glass.sort((a, b) => a.key - b.key);
   glass.forEach((g, i) => {
     const [u, v, lit] = g.p.at(g.t);
-    put(u, v, f.wz(f.depthAt(u, v) + 0.03), 0.14 + 0.09 * lit, 0.25 - 0.2 * lit, f.sweep(u, v, hash01(901 + i)));
+    const h = hash01(901 + i);
+    const size = flight ? (0.17 + 0.15 * lit) * (0.88 + 0.24 * h) : 0.14 + 0.09 * lit;
+    put(u, v, f.wz(f.depthAt(u, v) + 0.03), size, 0.25 - 0.2 * lit, f.sweep(u, v, h));
   });
 
   // Tone and dust, merged by fraction so every prefix holds its share of both.
@@ -426,7 +479,7 @@ function avatarPlan(count, slots) {
     if (kt <= kd) {
       cur = KIND.tone;
       const u = tone.pts[it * 2], v = tone.pts[it * 2 + 1];
-      const p = toneAt(m, f, u, v, hash01(0x50000 + it));
+      const p = toneAt(m, f, u, v, hash01(0x50000 + it), flight);
       put(u, v, p.z, p.size, p.tint, p.phase);
       it++;
     } else {
@@ -447,9 +500,9 @@ function avatarPlan(count, slots) {
 /* The block after the sky (every write the program leaves parked): more of
    the same tone walk, carried on from where the first block stopped, so the
    face gets the whole spare budget and stays one even set. */
-function avatarMore(count, slots, before) {
+function avatarMore(count, slots, before, flight = false) {
   const T = slots.length;
-  const key = `B:${count}:${T}:${T ? slots[0] : 0}:${T ? slots[T - 1] : 0}`;
+  const key = `B:${flight}:${count}:${T}:${T ? slots[0] : 0}:${T ? slots[T - 1] : 0}`;
   const cached = PLANS.get(key);
   if (cached) return cached;
   const m = maps();
@@ -463,7 +516,7 @@ function avatarMore(count, slots, before) {
   const tone = walk(T, rhoTone, m.maxT, m.meanT, toneRef(count), 0x40000, before.tone, 0, 1, m.nzT);
   for (let i = 0; i < T; i++) {
     const u = tone.pts[i * 2], v = tone.pts[i * 2 + 1];
-    const p = toneAt(m, f, u, v, hash01(0x70000 + i));
+    const p = toneAt(m, f, u, v, hash01(0x70000 + i), flight);
     P.x[i] = f.wx(u); P.y[i] = f.wy(v); P.z[i] = p.z;
     P.size[i] = p.size; P.tint[i] = p.tint; P.phase[i] = p.phase;
   }
@@ -501,9 +554,9 @@ export const avatar = {
         c.write(P.x[q], P.y[q], P.z[q], P.size[q], P.tint[q], P.phase[q], AVATAR.rock, P.rig[q]);
       }
     };
-    const first = avatarPlan(c.count, c.ahead(textBlock(c.count)));
+    const first = avatarPlan(c.count, c.ahead(textBlock(c.count)), c.flight);
     write(first);
     portraitSky(c);
-    write(avatarMore(c.count, c.ahead(c.count - c.cursor), first));
+    write(avatarMore(c.count, c.ahead(c.count - c.cursor), first, c.flight));
   },
 };

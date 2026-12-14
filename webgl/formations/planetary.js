@@ -4,6 +4,7 @@ import {
 } from '../lib/modes.js';
 import { TAU, clamp01, bezier2 } from '../lib/random.js';
 import { slotRanks, progressiveGrid, hash01, r2, backdrop } from '../lib/sampling.js';
+import { flightRings } from './flight.js';
 
 /* ==========================================================================
    THE GAS GIANT
@@ -354,7 +355,10 @@ function bakeDeck(c, layer, budget, fbm) {
     const shade = 0.85 + 0.25 * zone;
     const size = (DECK_SIZE[0] + (DECK_SIZE[1] - DECK_SIZE[0]) * h2) * layer.lum * shade;
     // The polar hoods drop about a third of their dots onto a pale accent.
-    const tint = h3 < polar * 0.32 ? 0.26 + 0.29 * h2 : deckTint(zone, h, h2);
+    // The thin moving layer in flight shares the deck's cold palette.
+    const tint = c.flight
+      ? 0.78 - zone * 0.32 + h2 * 0.04
+      : (h3 < polar * 0.32 ? 0.26 + 0.29 * h2 : deckTint(zone, h, h2));
     c.write(
       x * rr, y * rr, zz * rr,
       size,
@@ -460,6 +464,179 @@ function bakeStorm(c, st, k, n, ink) {
   }
 }
 
+// Distances in planetary radii. The fourth belt is diffuse, inclined dust.
+const FLIGHT_RINGS = [
+  { lo: 1.13, hi: 1.304, share: 0.35, grain: 0.68, tint: 0.5 },
+  { lo: 1.36, hi: 1.461, share: 0.22, grain: 0.66, tint: 0.28 },
+  { lo: 1.513, hi: 1.594, share: 0.15, grain: 0.6, tint: 0.68 },
+  { lo: 1.65, hi: 1.82, share: 0.211, grain: 0.58, tint: 0.54, inclined: true },
+];
+const FLIGHT_EYE = [-4, -7, 82];
+const SUN = norm([0.82, 0.42, 0.39]);
+
+// Two pressure systems in the atmosphere's local frame. The warm southern
+// storm is elongated along the wind. Its cool companion is higher and
+// smaller, turning the other way. Both bend the cloud belts around them.
+const CYCLONES = [
+  { centre: dirAt(-0.5, 0.97), width: 0.23, height: 0.133, turn: 1 },
+  { centre: dirAt(0.39, 0.80), width: 0.12, height: 0.075, turn: -1 },
+].map(s => ({ ...s, ...frameAt(s.centre) }));
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+function flightClouds(d, fbm, f) {
+  const lat = d[1];
+  const eddy = Math.sin(9 * d[0] + 4 * d[2] + 1.7 * Math.sin(16 * lat - 4 * d[0]));
+  const wake = Math.sin(27 * lat + 5 * d[2] + 1.8 * eddy);
+  let shifted = lat + 0.021 * eddy + 0.013 * wake;
+  f.eye = 0;
+  f.copper = 0;
+  for (const storm of CYCLONES) {
+    if (dot(d, storm.centre) < 0.84) continue;
+    const x = dot(d, storm.east) / storm.width;
+    const y = dot(d, storm.north) / storm.height;
+    const r = Math.sqrt(x * x + y * y);
+    if (r >= 2.2) continue;
+    const angle = storm.turn * 5.1 * (1 - smooth(0, 2.2, r)) ** 2;
+    shifted += storm.height * (Math.sin(angle) * x + (Math.cos(angle) - 1) * y);
+    f.eye = 1 - smooth(0.28, 1.15, r + wake * 0.07);
+    if (storm.turn > 0) f.copper = 1 - smooth(0.46, 0.92, r + 0.09 * eddy);
+  }
+  d[1] = Math.max(-1, Math.min(1, shifted));
+  sampleDeck(LAYERS[1], d, fbm, f);
+  d[1] = lat;
+  const stream = Math.sin(95 * shifted + 3.2 * f.fil + wake);
+  const deck = 0.37 + 0.76 * f.zone + 0.35 * f.fil + 0.12 * stream;
+  return Math.max(0.19, deck) * (1 - f.eye) + f.eye * (0.32 + 0.13 * wake);
+}
+
+// High clouds collect around each low-pressure eye and trail off into
+// the jets. Each wisp hugs the sphere, with a different wind and width.
+function cycloneClouds(c, count) {
+  const { rng } = c;
+  const ca = Math.cos(GIANT.tilt.x), sa = Math.sin(GIANT.tilt.x);
+  const cb = Math.cos(GIANT.tilt.z), sb = Math.sin(GIANT.tilt.z);
+  const main = Math.floor(count * 0.82);
+  CYCLONES.forEach(({ centre, east, north, width, height, turn }, i) => {
+    const n = i ? count - main : main;
+    const grid = progressiveGrid(c.ahead(n));
+    for (let j = 0; j < n; j++) {
+      const t = (grid[j] + rng.unit()) / n;
+      const arm = rng.int(3);
+      const a = turn * (arm * 2.2 + t * (4.9 + arm * 0.51));
+      const radius = 0.24 + t * (1.39 - 0.18 * arm) + rng.bell() * (0.14 + t * 0.26);
+      const u = width * radius * Math.cos(a);
+      const v = height * radius * (Math.sin(a) + 0.09 * Math.cos(3 * a));
+      const w = Math.sqrt(1 - u * u - v * v);
+      const x = w * centre[0] + u * east[0] + v * north[0];
+      const y = w * centre[1] + u * east[1] + v * north[1];
+      const z = w * centre[2] + u * east[2] + v * north[2];
+      const r = R * (1.004 + rng.bell() * 0.005);
+      const size = rng.range(0.28, 0.56) * (1 - smooth(0.58, 1, t));
+      const tint = !i && radius < 0.68 ? rng.range(2.59, 2.94) : rng.range(0.08, 0.48);
+      const northing = ca * y - sa * z;
+      c.write(r * (cb * x - sb * northing), r * (sb * x + cb * northing),
+        r * (sa * y + ca * z), size, tint, t, 0, 0.98);
+    }
+  });
+}
+
+// Graze the lit limb with an uneven veil of fine suspended ice. Sample
+// near the tangent circle of the actual camera, with some depth on both
+// sides so the crescent stays soft as the camera travels past it.
+function upperAtmosphere(c, n) {
+  const { rng } = c;
+  const grid = progressiveGrid(c.ahead(n));
+  const view = norm(FLIGHT_EYE);
+  const right = norm(cross([0, 1, 0], view));
+  const up = cross(view, right);
+  const tangent = R / Math.hypot(...FLIGHT_EYE);
+  for (let j = 0; j < n; j++) {
+    const t = (grid[j] + rng.unit()) / n;
+    const a = 0.52 + (t - 0.5) * 3.9;
+    const light = Math.sin(Math.PI * t) ** 2 * (0.77 + 0.15 * Math.cos(9 * a) + 0.08 * Math.sin(23 * a));
+    const scatter = rng.unit() ** 3;
+    const depth = tangent + rng.bell() * 0.23;
+    const r = R * (1.002 + 0.16 * scatter);
+    const h = r * depth;
+    const d = r * Math.sqrt(1 - depth * depth);
+    const u = d * Math.cos(a), v = d * Math.sin(a);
+    const size = rng.range(0.35, 0.93) * Math.sqrt(light * (1 - 0.84 * scatter));
+    c.write(u * right[0] + v * up[0] + h * view[0],
+      u * right[1] + v * up[1] + h * view[1], u * right[2] + v * up[2] + h * view[2],
+      size, 0.49 + scatter * 0.5, t, 0, 0.88);
+  }
+}
+
+// A stationary field of diffuse light over the ball, with a much fainter
+// rotating layer of high clouds. Bake the light in world coordinates so
+// its terminator stays in place as the clouds move under the sun. The
+// camera still travels around a 3D surface. Sampling the visible half by
+// projected area keeps the limb from accumulating a bright outline.
+function flightPlanet(c, fbm) {
+  // Give the broader belts more of the existing samples to keep the grains
+  // close together, even when only the first 37k points are drawn.
+  const [ground, belts, veil, weather, storms, stars] = c.split([0.64, 0.217, 0.026, 0.069, 0.018, 0.03]);
+  const rank = slotRanks(c.ahead(ground));
+  const uv = new Float64Array(2);
+  const d = [0, 0, 0], f = { fil: 0, polar: 0, zone: 0 };
+  const ca = Math.cos(GIANT.tilt.x), sa = Math.sin(GIANT.tilt.x);
+  const cb = Math.cos(GIANT.tilt.z), sb = Math.sin(GIANT.tilt.z);
+  const [lx, ly, lz] = SUN;
+  const sunLatitude = ca * (cb * ly - sb * lx) + sa * lz;
+  const [eyeX, eyeY, eyeZ] = FLIGHT_EYE.map(v => v / R);
+  const eyeLatitude = ca * (cb * eyeY - sb * eyeX) + sa * eyeZ;
+  for (let j = 0; j < ground; j++) {
+    const k = rank[j];
+    r2(k, uv);
+    const jitter = 0.68 / Math.sqrt(k + 1);
+    const a = TAU * (uv[0] + jitter * (hash01(k * 3) - 0.5));
+    const v = uv[1] + jitter * (hash01(k * 3 + 1) - 0.5);
+    const z = Math.sqrt(v - Math.floor(v));
+    const radius = Math.sqrt(1 - z * z);
+    const x = radius * Math.cos(a), y = radius * Math.sin(a);
+    // Read latitude and cloud texture in the same frame as the rings.
+    const north = cb * y - sb * x;
+    d[0] = cb * x + sb * y;
+    d[1] = ca * north + sa * z;
+    d[2] = ca * z - sa * north;
+    const cloud = flightClouds(d, fbm, f);
+    const mu = z - 0.04 * x - 0.065 * y;
+    const limb = smooth(0.10, 0.27, mu) * (0.53 + 0.47 * mu);
+    const sun = x * lx + y * ly + z * lz;
+    const daylight = Math.max(0, (sun + 0.065) / 1.065);
+    // Trace the ray to the ring plane. Only dust between the surface and
+    // the sun casts a shadow. The wider division lets a sliver of light in.
+    const t = -d[1] / sunLatitude;
+    const r = t > 0 ? Math.sqrt(1 + 2 * t * sun + t * t) : 0;
+    let shadow = 0;
+    for (const { lo, hi, inclined } of FLIGHT_RINGS) {
+      if (inclined || r < lo - 0.02 || r > hi + 0.02) continue;
+      shadow = smooth(lo - 0.02, lo + 0.02, r) * (1 - smooth(hi - 0.02, hi + 0.02, r));
+    }
+    // The points add light, so foreground dust would disappear over
+    // bright clouds. Reduce the deck's light under the belt, feathered
+    // across the small range of viewing angles in this shot.
+    const u = d[1] > 0 ? d[1] / (d[1] - eyeLatitude) : 0;
+    const distance = Math.sqrt((1 - u) ** 2 + 2 * u * (1 - u) * (x * eyeX + y * eyeY + z * eyeZ)
+      + u * u * (eyeX * eyeX + eyeY * eyeY + eyeZ * eyeZ));
+    const dust = smooth(1.07, 1.17, distance) * (1 - smooth(1.48, 1.62, distance));
+    const light = (0.034 + daylight * (1 - 0.58 * shadow)) * limb * (1 - 0.87 * dust);
+    const size = (0.55 + 0.075 * hash01(k * 3 + 2)) * Math.sqrt(cloud * light);
+    const tint = hash01(k + 0x601) < f.copper ? 2.81 : 0.83 - 0.42 * f.zone - 0.08 * daylight;
+    c.write(x * R, y * R, z * R, size, tint,
+      0.5 + 0.45 * d[1], 0, 0.99);
+  }
+  flightRings(c, belts, FLIGHT_RINGS, SUN);
+  upperAtmosphere(c, veil);
+  cycloneClouds(c, storms);
+  bakeDeck(c, { ...LAYERS[2], lum: 0.38 }, weather, fbm);
+  backdrop(c, stars, {
+    cam: FLIGHT_EYE, tgt: TGT, fov: FOV, depth: [105, 150],
+    size: [0.05, 0.22], lean: 2.4, tint: [0.24, 0.56], pulse: [0, 1],
+    rigidity: 1, mode: MODE.ORBIT, jitter: 0.7,
+  });
+}
+
 export const planetary = {
   seed: 0x5505,
   touch: { mode: TOUCH.SWIRL, radius: 7.5, strength: 1.7 },
@@ -475,6 +652,7 @@ export const planetary = {
   build(c) {
     const rng = c.rng;
     const fbm = makeFbm(rng, 3);
+    if (c.flight) return flightPlanet(c, fbm);
     /* The particle budget. The last share is the fill stratum, which is sized
        from the cursor at the end, so it takes exactly what the populations
        before it left (a few storm and flare dots of rounding). The old core
